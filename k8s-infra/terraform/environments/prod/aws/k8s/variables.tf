@@ -86,6 +86,17 @@ variable "deletion_protection" {
   default     = true
 }
 
+variable "gitops_repo_url" {
+  description = "Repo ArgoCD bootstraps from (gitops/ tree)"
+  type        = string
+}
+
+variable "gitops_revision" {
+  description = "GitOps branch/tag"
+  type        = string
+  default     = "main"
+}
+
 variable "tags" {
   description = "Extra tags"
   type        = map(string)

@@ -1,0 +1,29 @@
+# Root app-of-apps. Applied once by the control plane's argocd-bootstrap
+# service (or manually: kubectl apply -f gitops/bootstrap/root-app.yaml).
+# Everything else under gitops/apps/ is discovered from Git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/alimf/cloud-native.git
+    targetRevision: main
+    path: gitops/apps
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

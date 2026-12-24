@@ -1,0 +1,79 @@
+# argo-cd chart values. Used by BOTH the one-time bootstrap (control plane
+# argocd-bootstrap service) and the self-managing `argocd` Application.
+
+global:
+  logging:
+    format: json
+
+configs:
+  params:
+    # argocd-server terminates TLS itself (no plaintext in-cluster).
+    server.insecure: false
+  cm:
+    admin.enabled: true # initial admin; replace with SSO when an IdP exists
+    exec.enabled: false
+    timeout.reconciliation: 180s
+    statusbadge.enabled: false
+    # Since ArgoCD 1.8 Applications report no health, so sync waves in an
+    # app-of-apps would not wait for one another. Restore it so e.g. storage
+    # is Healthy before anything creates PVCs.
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil and obj.status.health ~= nil then
+        hs.status = obj.status.health.status
+        if obj.status.health.message ~= nil then
+          hs.message = obj.status.health.message
+        end
+      end
+      return hs
+  rbac:
+    # Authenticated users can look, not touch.
+    policy.default: role:readonly
+
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
+
+controller:
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+server:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+repoServer:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+applicationSet:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+redis:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

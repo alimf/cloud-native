@@ -40,6 +40,11 @@ resource "aws_instance" "control_plane" {
     etcd_backup_bucket      = local.etcd_backup_bucket
     etcd_version            = var.etcd_version
     backup_kms_key_arn      = var.backup_kms_key_arn == null ? "" : var.backup_kms_key_arn
+    gitops_repo_url         = var.gitops_repo_url == null ? "" : var.gitops_repo_url
+    gitops_revision         = var.gitops_revision
+    argocd_chart_version    = var.argocd_chart_version
+    helm_version            = var.helm_version
+    helm_sha256             = var.helm_sha256
   }))
 
   tags = merge(var.tags, {

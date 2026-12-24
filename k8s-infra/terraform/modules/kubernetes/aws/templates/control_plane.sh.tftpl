@@ -17,6 +17,11 @@
 #   etcd_backup_bucket      (empty = backups disabled)
 #   etcd_version
 #   backup_kms_key_arn      (empty = SSE-S3)
+#   gitops_repo_url         (empty = no ArgoCD bootstrap)
+#   gitops_revision
+#   argocd_chart_version
+#   helm_version
+#   helm_sha256             (linux-amd64 tarball checksum)
 #
 
 set -Eeuo pipefail
@@ -52,6 +57,11 @@ SSM_ENC_KEY_PATH="${ssm_encryption_key_path}"
 ETCD_BACKUP_BUCKET="${etcd_backup_bucket}"
 ETCD_VERSION="${etcd_version}"
 BACKUP_KMS_KEY_ARN="${backup_kms_key_arn}"
+GITOPS_REPO_URL="${gitops_repo_url}"
+GITOPS_REVISION="${gitops_revision}"
+ARGOCD_CHART_VERSION="${argocd_chart_version}"
+HELM_VERSION="${helm_version}"
+HELM_SHA256="${helm_sha256}"
 
 # -------------------------------------------------------------------
 # Configuration
@@ -805,6 +815,11 @@ ETCD_BACKUP_BUCKET=$${ETCD_BACKUP_BUCKET}
 BACKUP_KMS_KEY_ARN=$${BACKUP_KMS_KEY_ARN}
 CLUSTER_NAME=$${CLUSTER_NAME}
 KUBECONFIG=/etc/kubernetes/admin.conf
+GITOPS_REPO_URL=$${GITOPS_REPO_URL}
+GITOPS_REVISION=$${GITOPS_REVISION}
+ARGOCD_CHART_VERSION=$${ARGOCD_CHART_VERSION}
+HELM_VERSION=$${HELM_VERSION}
+HELM_SHA256=$${HELM_SHA256}
 ENVFILE
 chmod 600 /etc/default/k8s-maintenance
 
@@ -829,8 +844,17 @@ kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.prov
 while read -r node provider ready; do
     [[ "$ready" == "True" || -z "$provider" ]] && continue
     instance_id="$${provider##*/}"
-    state=$(aws ec2 describe-instances --region "$AWS_REGION" --instance-ids "$instance_id" \
-        --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null || echo "not-found")
+    # Only an explicit NotFound means "gone"; any other API error (throttling,
+    # credentials) must never lead to deleting a node that may still be alive.
+    if ! state=$(aws ec2 describe-instances --region "$AWS_REGION" --instance-ids "$instance_id" \
+            --query 'Reservations[0].Instances[0].State.Name' --output text 2>&1); then
+        if grep -q "InvalidInstanceID.NotFound" <<<"$state"; then
+            state="not-found"
+        else
+            echo "skipping $node: cannot determine state of $instance_id: $state" >&2
+            continue
+        fi
+    fi
     if [[ "$state" == "terminated" || "$state" == "shutting-down" || "$state" == "not-found" ]]; then
         echo "deleting node $node ($instance_id is $state)"
         kubectl delete node "$node" --wait=false
@@ -845,7 +869,7 @@ set -euo pipefail
 [[ -n "$ETCD_BACKUP_BUCKET" ]] || { echo "backups disabled"; exit 0; }
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf -- "$${work:?}"' EXIT
 ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 \
     --cacert=/etc/kubernetes/pki/etcd/ca.crt \
     --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt \
@@ -865,7 +889,56 @@ done
 echo "backup $ts uploaded"
 SCRIPT
 
-chmod 0750 /usr/local/bin/k8s-join-refresh /usr/local/bin/k8s-node-janitor /usr/local/bin/etcd-backup
+# --- ArgoCD bootstrap (one-shot hand-off to GitOps) ------------------------
+# Installs ArgoCD from the same chart + values file that ArgoCD later uses
+# to manage itself (gitops/apps/platform/argocd.yaml), then applies the
+# root app-of-apps. Idempotent; retried by systemd until it succeeds.
+cat > /usr/local/bin/argocd-bootstrap <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+[[ -n "$GITOPS_REPO_URL" ]] || { echo "no GitOps repo configured"; exit 0; }
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$${work:?}"' EXIT
+
+if ! grep -q "v$HELM_VERSION" <<<"$(helm version --short 2>/dev/null || true)"; then
+    tgz="helm-v$HELM_VERSION-linux-amd64.tar.gz"
+    curl -fsSL -o "$work/$tgz" "https://get.helm.sh/$tgz"
+    echo "$HELM_SHA256  $work/$tgz" | sha256sum -c -
+    tar -xzf "$work/$tgz" -C "$work"
+    install -m 0755 "$work/linux-amd64/helm" /usr/local/bin/helm
+fi
+
+git clone --quiet --depth 1 --branch "$GITOPS_REVISION" "$GITOPS_REPO_URL" "$work/repo"
+
+helm upgrade --install argocd argo-cd \
+    --repo https://argoproj.github.io/argo-helm \
+    --version "$ARGOCD_CHART_VERSION" \
+    --namespace argocd --create-namespace \
+    --values "$work/repo/gitops/values/argocd/values.yaml" \
+    --wait --timeout 15m
+
+kubectl apply -f "$work/repo/gitops/bootstrap/root-app.yaml"
+touch /var/lib/argocd-bootstrap.done
+echo "ArgoCD bootstrapped; GitOps now owns the cluster"
+SCRIPT
+
+chmod 0750 /usr/local/bin/k8s-join-refresh /usr/local/bin/k8s-node-janitor /usr/local/bin/etcd-backup /usr/local/bin/argocd-bootstrap
+
+cat > /etc/systemd/system/argocd-bootstrap.service <<'UNIT'
+[Unit]
+Description=Bootstrap ArgoCD and the root GitOps application (runs once)
+After=kubelet.service network-online.target
+ConditionPathExists=!/var/lib/argocd-bootstrap.done
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/k8s-maintenance
+ExecStart=/usr/local/bin/argocd-bootstrap
+Restart=on-failure
+RestartSec=60
+UNIT
 
 # systemd units: <name>.service + <name>.timer
 install_timer() {
@@ -931,6 +1004,14 @@ aws ssm put-parameter \
     --value "READY" \
     --type "String" \
     --overwrite
+
+# ArgoCD pods need workers, which only start after the READY signal above,
+# so the hand-off runs asynchronously (journalctl -u argocd-bootstrap).
+if [[ -n "$${GITOPS_REPO_URL}" ]]; then
+    log "Starting ArgoCD bootstrap in the background"
+    systemctl daemon-reload
+    systemctl start --no-block argocd-bootstrap.service
+fi
 
 echo "============================================================"
 echo "[bootstrap] Kubernetes control plane bootstrap COMPLETE"

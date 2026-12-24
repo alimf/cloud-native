@@ -1,0 +1,75 @@
+name: gitops-ci
+
+on:
+  pull_request:
+    paths:
+      - "gitops/**"
+      - "scripts/gitops_render.py"
+      - ".yamllint.yaml"
+      - ".github/workflows/gitops-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "gitops/**"
+      - "scripts/gitops_render.py"
+      - ".yamllint.yaml"
+      - ".github/workflows/gitops-ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitops-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KUBE_VERSION: "1.37.4"
+  HELM_VERSION: "v4.3.3"
+  KUBECONFORM_VERSION: "v0.8.0"
+  KUBECONFORM_SHA256: "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883"
+
+jobs:
+  validate:
+    name: lint / policy / render / schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: python tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pyyaml==6.0.5 yamllint==1.38.0
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: yamllint
+        run: yamllint -s gitops .github .yamllint.yaml
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: install kubeconform (checksum verified)
+        run: |
+          set -euo pipefail
+          tgz=kubeconform-linux-amd64.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/$tgz"
+          echo "$KUBECONFORM_SHA256  $RUNNER_TEMP/$tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP" kubeconform
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # AppProject permissions, values-file references, then `helm template`
+      # of every pinned chart with its real values.
+      - name: policy checks + render charts
+        run: python3 scripts/gitops_render.py "$RUNNER_TEMP/rendered" --kube-version "$KUBE_VERSION"
+
+      - name: kubeconform (strict)
+        run: |
+          kubeconform -strict -summary -output text \
+            -kubernetes-version "$KUBE_VERSION" \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            -ignore-missing-schemas \
+            gitops/apps gitops/bootstrap "$RUNNER_TEMP/rendered"

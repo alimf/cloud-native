@@ -24,3 +24,7 @@ worker_max_size      = 6
 operator_cidrs = []
 
 deletion_protection = true
+
+# ArgoCD bootstraps from this repo's gitops/ tree, then owns the cluster.
+gitops_repo_url = "https://github.com/alimf/cloud-native.git"
+gitops_revision = "main"
