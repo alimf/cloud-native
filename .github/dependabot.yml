@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Keeps SHA-pinned actions current (Dependabot updates the SHA + comment).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: terraform
+    directories:
+      - /k8s-infra/terraform/environments/*/aws/*
+      - /k8s-infra/terraform/modules/*/aws
+    schedule:
+      interval: weekly
+    groups:
+      terraform:
+        patterns: ["*"]
