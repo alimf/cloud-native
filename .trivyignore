@@ -1,5 +1,5 @@
-# Justified, reviewed exceptions only. Format: <ID>  # reason
+# Justified, reviewed exceptions only. Format: <ID>  # reason   (trivy >= 0.6x IDs: AWS-xxxx)
 
-# Nodes and NAT need unrestricted egress for package mirrors / image pulls
-# until VPC endpoints + egress proxy are in place (execution plan step 2).
-AVD-AWS-0104  # Security group allows unrestricted egress
+# Nodes and NAT need unrestricted egress for package mirrors / image pulls.
+# AWS API traffic already goes via VPC endpoints; revisit with an egress proxy.
+AWS-0104  # Security group allows unrestricted egress
