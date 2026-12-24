@@ -28,9 +28,10 @@
 - `gitops/` is the ArgoCD app-of-apps:
   - `bootstrap/root-app.yaml`: the only manifest applied outside GitOps
   - `apps/projects`: AppProjects (allowed repos and namespaces)
-  - `apps/platform`: argocd, kubelet-csr-approver, aws-ebs-csi-driver, metrics-server
+  - `apps/platform`: argocd, kubelet-csr-approver, aws-ebs-csi-driver, metrics-server, external-secrets (+ stores)
   - `apps/observability`: kube-prometheus-stack, loki, tempo, promtail, otel-collector
   - `values/<component>/values.yaml`: Helm values
+  - `manifests/<area>/`: plain manifests (ClusterSecretStores, ExternalSecrets)
 - `scripts/`:
   - `kubeconfig.sh`: fetches the kubeconfig over SSM, and opens the API and ingress tunnels
   - `gitops_render.py`: GitOps policy checks plus `helm template` of every app
@@ -72,6 +73,10 @@
   - the control plane installs ArgoCD once (pinned chart, Helm checksum verified)
   - it then applies the root app; ArgoCD manages itself from there
 - Storage: EBS CSI driver, with a default `gp3` StorageClass (encrypted, WaitForFirstConsumer)
+- Secrets:
+  - External Secrets Operator syncs from SSM and Secrets Manager
+  - no secret values in Git
+  - worker IAM is read-only, scoped to the `external-secrets` prefixes
 
 ## Versions
 
@@ -149,10 +154,10 @@
   - check nodes are Ready
   - check ArgoCD apps are Synced/Healthy
   - check the first etcd backup reaches S3
+- [x] **External Secrets Operator:** SSM and Secrets Manager stores, read-only IAM prefixes, Grafana admin password moved out of Git (ephemeral, never in Terraform state)
 - [ ] **Step 5 — platform add-ons:**
   - ingress-nginx as NodePort 30080/30443 behind the internal NLB
   - cert-manager with an internal CA `ClusterIssuer`
-  - External Secrets Operator backed by SSM/Secrets Manager (removes the plaintext Grafana password)
   - Kyverno: Pod Security `restricted`, requests and limits required, no `:latest`, ECR-only images, cosign signature verification
   - default-deny NetworkPolicies per workload namespace
   - Trivy Operator (Falco optional)

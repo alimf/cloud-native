@@ -17,8 +17,9 @@ bootstrap/root-app.yaml            # the only manifest applied outside GitOps
 apps/                              # watched recursively by `root`
   projects/                        # AppProjects (wave -10)
   platform/                        # cluster add-ons
-  observability/                   # metrics / logs / traces (wave 10)
+  observability/                   # metrics / logs / traces (waves 5–10)
 values/<component>/values.yaml     # Helm values, referenced as $values/gitops/values/...
+manifests/<area>/                  # plain manifests (ClusterSecretStores, ExternalSecrets)
 ```
 
 Each Helm-based Application uses the **multi-source** pattern. One source is the pinned upstream chart, and the other (`ref: values`) is this repo, which supplies the values file. Chart pins and overrides are versioned together, without vendoring charts.
@@ -33,8 +34,11 @@ ArgoCD normally reports no health for `Application` resources, so app-of-apps wa
 | -5 | `argocd` | platform | self-management |
 | -3 | `kubelet-csr-approver` | platform | kubelets use CA-signed serving certs; `logs`, `exec` and metrics need them |
 | -2 | `aws-ebs-csi-driver` (+ default `gp3` StorageClass, encrypted) | platform | PVCs below need storage |
+| -1 | `external-secrets` | platform | operator + CRDs |
 | 0 | `metrics-server` | platform | `kubectl top`, HPAs (kubelet TLS verified) |
-| 10 | kube-prometheus-stack, loki, tempo, promtail, otel-collector | observability | needs storage |
+| 0 | `external-secrets-stores` | platform | `aws-parameter-store` and `aws-secrets-manager` ClusterSecretStores |
+| 5 | `observability-secrets` | observability | ExternalSecrets (Grafana admin) exist before the charts start |
+| 10 | kube-prometheus-stack, loki, tempo, promtail, otel-collector | observability | needs storage + secrets |
 
 ## AppProjects
 
@@ -42,7 +46,7 @@ Projects limit each Application to approved **source repos** and **destination n
 
 | Project | Sources | Namespaces |
 |---|---|---|
-| `platform` | this repo, argo-helm, kubelet-csr-approver, metrics-server, aws-ebs-csi-driver | `argocd`, `kube-system` |
+| `platform` | this repo, argo-helm, kubelet-csr-approver, metrics-server, aws-ebs-csi-driver, external-secrets | `argocd`, `kube-system`, `external-secrets` |
 | `observability` | this repo, prometheus-community, grafana, open-telemetry | `observability`, `kube-system` |
 
 A new chart repo or namespace has to be added to its project first. CI fails otherwise.
@@ -63,7 +67,7 @@ python3 scripts/gitops_render.py /tmp/rendered && \
 kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.37.4 \
   -schema-location default \
   -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-  gitops/apps gitops/bootstrap /tmp/rendered
+  gitops/apps gitops/bootstrap gitops/manifests /tmp/rendered
 ```
 
 ## Adding a component
@@ -85,8 +89,33 @@ kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.pas
 
 An ingress with internal TLS is added with cert-manager in the platform add-ons step.
 
+## Secrets (External Secrets Operator)
+
+- No secret values are stored in Git. ESO syncs them from AWS into Kubernetes Secrets.
+- Backends: `ClusterSecretStore` `aws-parameter-store` (SSM) and `aws-secrets-manager`.
+- Credentials: the worker instance profile. Terraform (`enable_external_secrets`) scopes it **read-only** to:
+  - SSM: `/k8s/<cluster>/external-secrets/*`
+  - Secrets Manager: `<cluster>/external-secrets/*`
+  - nothing else under `/k8s/<cluster>/*` (join command, encryption key)
+- Store `conditions` list which namespaces may use each store. Today that is only `observability`.
+- Grafana admin:
+  - Terraform generates the password ephemerally and writes it with SSM `value_wo`, so it is never in Terraform state
+  - SSM key: `/k8s/prod-k8s/external-secrets/observability/grafana-admin-password`
+  - `ExternalSecret` `grafana-admin` creates the Secret that `grafana.admin.existingSecret` points to
+- Read the Grafana password: `kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d`
+- Rotate:
+  - `aws ssm put-parameter --overwrite --type SecureString --name <key> --value <new>`, or bump `value_wo_version` in `prod/aws/k8s`
+  - ESO refreshes within 1h; force it with `kubectl -n observability annotate externalsecret grafana-admin force-sync=$(date +%s) --overwrite`
+  - restart Grafana afterwards
+- Add a secret:
+  1. Store it under the prefix.
+  2. Add an `ExternalSecret` in `manifests/<area>/`.
+  3. Add its namespace to the store's `conditions`.
+- CI checks that every ExternalSecret references an existing ClusterSecretStore that admits its namespace.
+- If the SSM parameter is missing, `observability-secrets` stays Degraded and wave 10 waits.
+- Caveat: any pod on a worker can use the instance profile, so scoping relies on the IAM prefixes. Pod-level credentials are a listed next step.
+
 ## Known gaps
 
-- **Grafana admin password is plaintext** in `values/kube-prometheus-stack/values.yaml`. It moves to External Secrets in the platform add-ons step.
 - **Promtail is deprecated** in favour of Grafana Alloy, and the otel-collector `loki` exporter is deprecated. Both are replaced in the observability step.
 - **Chart versions** are pinned by hand. Dependabot can't see ArgoCD Applications; Renovate's `argocd` manager can.

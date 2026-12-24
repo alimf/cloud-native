@@ -100,6 +100,38 @@ data "aws_iam_policy_document" "worker" {
     ]
     resources = ["*"]
   }
+
+  # External Secrets Operator (runs on workers, uses the instance profile).
+  # Read-only, and only under dedicated prefixes — never the rest of
+  # /k8s/<cluster>/* (join command, secrets-encryption key).
+  dynamic "statement" {
+    for_each = var.enable_external_secrets ? [1] : []
+
+    content {
+      sid    = "ExternalSecretsParameterStore"
+      effect = "Allow"
+      actions = [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath",
+      ]
+      resources = ["${local.ssm_param_arn_prefix}/external-secrets/*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.enable_external_secrets ? [1] : []
+
+    content {
+      sid    = "ExternalSecretsSecretsManager"
+      effect = "Allow"
+      actions = [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+      ]
+      resources = ["arn:aws:secretsmanager:${local.region}:${local.account_id}:secret:${local.secrets_manager_prefix}/*"]
+    }
+  }
 }
 
 resource "aws_iam_role" "worker" {

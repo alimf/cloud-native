@@ -53,6 +53,16 @@ output "ssm_encryption_key_path" {
   value       = local.ssm_encryption_key_path
 }
 
+output "external_secrets_ssm_prefix" {
+  description = "SSM path prefix readable by External Secrets Operator"
+  value       = local.external_secrets_ssm_prefix
+}
+
+output "external_secrets_secrets_manager_prefix" {
+  description = "Secrets Manager name prefix readable by External Secrets Operator"
+  value       = local.secrets_manager_prefix
+}
+
 output "etcd_backup_bucket" {
   description = "S3 bucket holding etcd + PKI backups (empty when disabled)"
   value       = local.etcd_backup_bucket

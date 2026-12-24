@@ -62,5 +62,32 @@ module "kubernetes" {
   gitops_repo_url = var.gitops_repo_url
   gitops_revision = var.gitops_revision
 
+  # External Secrets Operator reads /k8s/<cluster>/external-secrets/* only.
+  enable_external_secrets = true
+
   tags = local.common_tags
+}
+
+# ──────────────────────────────────────────────────────────────
+# Platform secrets consumed in-cluster via External Secrets
+#
+# The value is generated ephemerally and sent through the write-only
+# `value_wo` argument: it never appears in plan output or Terraform state.
+# Rotate: bump `value_wo_version` (or `aws ssm put-parameter --overwrite`);
+# ESO picks the new value up within its refresh interval.
+# ──────────────────────────────────────────────────────────────
+
+ephemeral "random_password" "grafana_admin" {
+  length           = 32
+  special          = true
+  override_special = "-_.~"
+}
+
+resource "aws_ssm_parameter" "grafana_admin_password" {
+  name             = "${module.kubernetes.external_secrets_ssm_prefix}/observability/grafana-admin-password"
+  description      = "Grafana admin password (synced to observability/grafana-admin by External Secrets)"
+  type             = "SecureString"
+  value_wo         = ephemeral.random_password.grafana_admin.result
+  value_wo_version = 1
+  tags             = local.common_tags
 }

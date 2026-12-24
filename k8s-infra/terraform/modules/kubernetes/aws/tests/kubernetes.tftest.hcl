@@ -102,6 +102,50 @@ run "prod_defaults_are_private_and_hardened" {
   }
 }
 
+run "external_secrets_read_is_scoped" {
+  command = plan
+
+  variables {
+    enable_external_secrets = true
+  }
+
+  assert {
+    condition = alltrue([
+      for st in data.aws_iam_policy_document.worker.statement :
+      alltrue([for r in st.resources : endswith(r, ":parameter/k8s/prod-k8s/external-secrets/*")])
+      if st.sid == "ExternalSecretsParameterStore"
+    ]) && contains([for st in data.aws_iam_policy_document.worker.statement : st.sid], "ExternalSecretsParameterStore")
+    error_message = "ESO may read only /k8s/<cluster>/external-secrets/* in SSM (never the encryption key or join command)."
+  }
+
+  assert {
+    condition = alltrue([
+      for st in data.aws_iam_policy_document.worker.statement :
+      alltrue([for r in st.resources : endswith(r, ":secret:prod-k8s/external-secrets/*")])
+      if st.sid == "ExternalSecretsSecretsManager"
+    ]) && contains([for st in data.aws_iam_policy_document.worker.statement : st.sid], "ExternalSecretsSecretsManager")
+    error_message = "ESO may read only <cluster>/external-secrets/* in Secrets Manager."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for st in data.aws_iam_policy_document.worker.statement :
+      [for a in st.actions : !can(regex("^(ssm:Put|ssm:Delete|secretsmanager:(Put|Create|Delete|Update))", a))]
+      if startswith(st.sid, "ExternalSecrets")
+    ]))
+    error_message = "ESO access must be read-only."
+  }
+}
+
+run "external_secrets_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = !anytrue([for st in data.aws_iam_policy_document.worker.statement : startswith(st.sid, "ExternalSecrets")])
+    error_message = "ESO permissions must be opt-in."
+  }
+}
+
 run "dev_profile_public_api" {
   command = plan
 

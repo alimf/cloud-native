@@ -35,6 +35,30 @@ def allowed(patterns, value):
     return any(fnmatch.fnmatch(value, p) for p in patterns)
 
 
+def check_external_secrets(errors):
+    """ExternalSecrets must reference an existing ClusterSecretStore that admits their namespace."""
+    manifests = ROOT / "gitops" / "manifests"
+    docs = []
+    for path in sorted(manifests.rglob("*.yaml")):
+        docs += [(path, d) for d in yaml.safe_load_all(path.read_text()) if d]
+    stores = {d["metadata"]["name"]: d["spec"] for _, d in docs if d.get("kind") == "ClusterSecretStore"}
+    for path, es in docs:
+        if es.get("kind") != "ExternalSecret":
+            continue
+        rel = path.relative_to(ROOT)
+        ns = es["metadata"].get("namespace")
+        ref = es["spec"]["secretStoreRef"]
+        if ref.get("kind") != "ClusterSecretStore":
+            continue  # namespaced SecretStores are validated by the cluster
+        store = stores.get(ref["name"])
+        if store is None:
+            errors.append(f"{rel}: ClusterSecretStore '{ref['name']}' not defined under gitops/manifests")
+            continue
+        conditions = store.get("conditions")
+        if conditions and not any(ns in c.get("namespaces", []) for c in conditions):
+            errors.append(f"{rel}: store '{ref['name']}' conditions do not admit namespace '{ns}'")
+
+
 def check_argocd_pin(apps, errors):
     """Bootstrap (Terraform) and self-management (GitOps) must install the same chart."""
     tf_vars = ROOT / "k8s-infra/terraform/modules/kubernetes/aws/variables.tf"
@@ -92,6 +116,13 @@ def main() -> int:
             if src["repoURL"] != THIS_REPO:
                 errors.append(f"{rel}: ref '{ref}' points outside this repo; cannot validate values")
 
+        # Plain-manifest (directory) sources from this repo must exist.
+        for src in sources:
+            if "path" in src and src["repoURL"] == THIS_REPO:
+                d = ROOT / src["path"]
+                if not d.is_dir() or not any(d.rglob("*.yaml")):
+                    errors.append(f"{rel}: path {src['path']} missing or has no manifests")
+
         for src in sources:
             if "chart" not in src:
                 continue
@@ -129,6 +160,8 @@ def main() -> int:
                 errors.append(f"{rel}: helm template failed:\n{res.stderr.strip()}")
                 continue
             (out / f"{name}.yaml").write_text(res.stdout)
+
+    check_external_secrets(errors)
 
     print(f"checked {len(apps)} Applications, {len(projects)} AppProjects")
     for e in errors:
