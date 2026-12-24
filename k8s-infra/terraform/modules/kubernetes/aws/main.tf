@@ -15,6 +15,10 @@ locals {
   ssm_encryption_key_path = "${local.ssm_prefix}/secrets-encryption-key"
   ssm_param_arn_prefix    = "arn:aws:ssm:${local.region}:${local.account_id}:parameter${local.ssm_prefix}"
 
+  # Secrets readable by External Secrets Operator (and nothing else).
+  external_secrets_ssm_prefix = "${local.ssm_prefix}/external-secrets"
+  secrets_manager_prefix      = "${var.cluster_name}/external-secrets"
+
   api_subnet_ids = var.api_server_internal ? var.private_subnet_ids : var.public_subnet_ids
 
   etcd_backup_bucket = var.enable_etcd_backup ? aws_s3_bucket.etcd_backup[0].id : ""

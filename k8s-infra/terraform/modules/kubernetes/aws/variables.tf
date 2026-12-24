@@ -181,8 +181,14 @@ variable "enable_ebs_csi_permissions" {
   default     = true
 }
 
+variable "enable_external_secrets" {
+  description = "Let External Secrets Operator (on workers) read SSM /k8s/<cluster>/external-secrets/* and Secrets Manager <cluster>/external-secrets/*"
+  type        = bool
+  default     = false
+}
+
 variable "worker_extra_policy_json" {
-  description = "Optional extra inline IAM policy for workers (e.g. Velero / ESO access)"
+  description = "Optional extra inline IAM policy for workers (e.g. Velero access)"
   type        = string
   default     = null
 }

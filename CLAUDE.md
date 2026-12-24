@@ -69,10 +69,14 @@
 - Waves only order because of the Application health check in `gitops/values/argocd/values.yaml` — keep it.
 - Storage-dependent apps must be in a wave after `aws-ebs-csi-driver` (-2).
 - Don't add ServiceMonitors/PrometheusRules to apps that sync before kube-prometheus-stack CRDs exist.
+- Secrets: never put values in Git.
+  - Store them in SSM `/k8s/<cluster>/external-secrets/<area>/<name>` (or Secrets Manager `<cluster>/external-secrets/...`).
+  - Add an `ExternalSecret` in `gitops/manifests/<area>/` and the namespace to the store's `conditions`.
+- Terraform-generated secrets: use `ephemeral "random_password"` + `value_wo` / `value_wo_version` (keeps them out of state).
+- ESO API is `external-secrets.io/v1` (chart 3.x); don't rely on the store `prefix` field, use full keys.
 
 ## Known open items
 
-- Grafana admin password is plaintext in `gitops/values/kube-prometheus-stack/values.yaml` (fix with External Secrets, step 5).
 - Promtail and the otel `loki` exporter are deprecated (step 6).
 - EBS CSI uses the worker instance profile; IMDS hop limit is 2 for that reason.
 - Remaining plan: see "Next steps" in `README.md`.
