@@ -110,8 +110,8 @@ resource "aws_iam_instance_profile" "control_plane" {
 
 data "aws_iam_policy_document" "worker" {
   statement {
-    sid    = "SSMGetJoinCommand"
-    effect = "Allow"
+    sid     = "SSMGetJoinCommand"
+    effect  = "Allow"
     actions = ["ssm:GetParameter"]
 
     resources = [
@@ -360,7 +360,7 @@ resource "aws_instance" "control_plane" {
     encrypted             = true
   }
 
-    user_data_base64 = base64gzip(templatefile("${path.module}/templates/control_plane.sh.tftpl", {
+  user_data_base64 = base64gzip(templatefile("${path.module}/templates/control_plane.sh.tftpl", {
     cluster_name          = var.cluster_name
     kubernetes_version    = var.kubernetes_version
     calico_version        = var.calico_version
@@ -374,7 +374,7 @@ resource "aws_instance" "control_plane" {
   tags = merge(var.tags, {
     Name                                        = "${var.cluster_name}-control-plane-${count.index + 1}"
     "kubernetes.io/cluster/${var.cluster_name}" = "owned"
-    "k8s.io/role/control-plane"                = "1"
+    "k8s.io/role/control-plane"                 = "1"
   })
 
   lifecycle {
@@ -459,7 +459,7 @@ resource "aws_instance" "worker" {
   tags = merge(var.tags, {
     Name                                        = "${var.cluster_name}-worker-${count.index + 1}"
     "kubernetes.io/cluster/${var.cluster_name}" = "owned"
-    "k8s.io/role/worker"                       = "1"
+    "k8s.io/role/worker"                        = "1"
   })
 
   lifecycle {

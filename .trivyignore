@@ -1,0 +1,5 @@
+# Justified, reviewed exceptions only. Format: <ID>  # reason
+
+# Nodes and NAT need unrestricted egress for package mirrors / image pulls
+# until VPC endpoints + egress proxy are in place (execution plan step 2).
+AVD-AWS-0104  # Security group allows unrestricted egress
