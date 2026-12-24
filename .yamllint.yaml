@@ -1,0 +1,11 @@
+extends: default
+
+rules:
+  line-length: disable          # Lua health checks, long regexes, URLs
+  document-start: disable
+  comments:
+    min-spaces-from-content: 1
+  truthy:
+    check-keys: false           # GitHub Actions `on:`
+  indentation:
+    indent-sequences: whatever  # Helm values in the wild use both styles

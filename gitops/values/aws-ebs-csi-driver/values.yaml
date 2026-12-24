@@ -1,0 +1,32 @@
+controller:
+  # Single-region platform; avoids depending on IMDS for region discovery.
+  region: us-east-1
+  replicaCount: 2
+  loggingFormat: json
+  resources:
+    requests:
+      cpu: 10m
+      memory: 40Mi
+    limits:
+      memory: 256Mi
+
+node:
+  loggingFormat: json
+  resources:
+    requests:
+      cpu: 10m
+      memory: 40Mi
+    limits:
+      memory: 256Mi
+
+storageClasses:
+  - name: gp3
+    annotations:
+      storageclass.kubernetes.io/is-default-class: "true"
+    volumeBindingMode: WaitForFirstConsumer # volume lands in the pod's AZ
+    reclaimPolicy: Delete
+    allowVolumeExpansion: true
+    parameters:
+      type: gp3
+      encrypted: "true"
+      csi.storage.k8s.io/fstype: ext4

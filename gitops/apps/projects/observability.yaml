@@ -1,0 +1,26 @@
+# Metrics / logs / traces stack. kube-system is allowed because
+# kube-prometheus-stack creates scrape Services for control-plane components there.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: observability
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Prometheus, Grafana, Loki, Tempo, OpenTelemetry
+  sourceRepos:
+    - https://github.com/alimf/cloud-native.git
+    - https://prometheus-community.github.io/helm-charts
+    - https://grafana.github.io/helm-charts
+    - https://open-telemetry.github.io/opentelemetry-helm-charts
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: observability
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"
+  orphanedResources:
+    warn: true

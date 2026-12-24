@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "k8s-infra/terraform/**"
+      - "scripts/**"
       - ".github/workflows/infra-ci.yml"
   push:
     branches: [main]
@@ -62,6 +63,13 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: shellcheck (rendered node bootstrap + scripts/)
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rendered"
+          python3 "$TF_ROOT/modules/kubernetes/aws/tests/render_templates.py" "$out"
+          shellcheck -S warning "$out"/*.sh scripts/*.sh
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.tflint.d/plugins
@@ -78,15 +86,15 @@ jobs:
           tflint --chdir="$TF_ROOT" --init --config="$GITHUB_WORKSPACE/$TF_ROOT/.tflint.hcl"
           tflint --chdir="$TF_ROOT" --recursive --config="$GITHUB_WORKSPACE/$TF_ROOT/.tflint.hcl" --format=compact
 
-      # IaC misconfiguration scan. Report-only until the network/k8s hardening
-      # (execution plan steps 2–3) lands; then set exit-code to "1".
+      # IaC misconfiguration scan — blocking on HIGH/CRITICAL. Exceptions live
+      # in .trivyignore or as inline #trivy:ignore comments with a reason.
       - name: trivy config scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: ${{ env.TF_ROOT }}
           severity: HIGH,CRITICAL
-          exit-code: "0"
+          exit-code: "1"
           trivyignores: .trivyignore
 
   plan:
@@ -106,6 +114,7 @@ jobs:
         stack:
           - environments/prod/aws/bootstrap
           - environments/prod/aws/network
+          - environments/prod/aws/k8s
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,6 +136,7 @@ jobs:
         working-directory: ${{ env.TF_ROOT }}/${{ matrix.stack }}
         env:
           TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }} # remote-state lookups (prod/aws/k8s)
         run: |
           set -euo pipefail
           terraform init -input=false -backend-config="bucket=${TF_STATE_BUCKET}"

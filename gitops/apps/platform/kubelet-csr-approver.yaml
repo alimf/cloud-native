@@ -1,0 +1,35 @@
+# Kubelets request CA-signed serving certs (serverTLSBootstrap: true in the
+# kubeadm config). This approves them after validating node names and IPs,
+# so metrics-server, `kubectl logs` and `exec` work with full TLS verification.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kubelet-csr-approver
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+spec:
+  project: platform
+  sources:
+    - repoURL: https://postfinance.github.io/kubelet-csr-approver
+      chart: kubelet-csr-approver
+      targetRevision: 1.2.16
+      helm:
+        valueFiles:
+          - $values/gitops/values/kubelet-csr-approver/values.yaml
+    - repoURL: https://github.com/alimf/cloud-native.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

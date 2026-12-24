@@ -13,6 +13,15 @@
 #   service_cidr
 #   aws_region
 #   ssm_join_command_path
+#   ssm_encryption_key_path
+#   etcd_backup_bucket      (empty = backups disabled)
+#   etcd_version
+#   backup_kms_key_arn      (empty = SSE-S3)
+#   gitops_repo_url         (empty = no ArgoCD bootstrap)
+#   gitops_revision
+#   argocd_chart_version
+#   helm_version
+#   helm_sha256             (linux-amd64 tarball checksum)
 #
 
 set -Eeuo pipefail
@@ -44,6 +53,15 @@ POD_CIDR="${pod_cidr}"
 SERVICE_CIDR="${service_cidr}"
 AWS_REGION="${aws_region}"
 SSM_PATH="${ssm_join_command_path}"
+SSM_ENC_KEY_PATH="${ssm_encryption_key_path}"
+ETCD_BACKUP_BUCKET="${etcd_backup_bucket}"
+ETCD_VERSION="${etcd_version}"
+BACKUP_KMS_KEY_ARN="${backup_kms_key_arn}"
+GITOPS_REPO_URL="${gitops_repo_url}"
+GITOPS_REVISION="${gitops_revision}"
+ARGOCD_CHART_VERSION="${argocd_chart_version}"
+HELM_VERSION="${helm_version}"
+HELM_SHA256="${helm_sha256}"
 
 # -------------------------------------------------------------------
 # Configuration
@@ -139,6 +157,22 @@ NODE_IP=$(
 
 log "Primary interface: $${PRIMARY_INTERFACE}"
 log "Node private IP: $${NODE_IP}"
+
+# -------------------------------------------------------------------
+# Instance identity (IMDSv2 — v1 is disabled on the instance)
+# -------------------------------------------------------------------
+
+IMDS="http://169.254.169.254/latest"
+IMDS_TOKEN=$(curl -fsS -X PUT "$${IMDS}/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+INSTANCE_ID=$(curl -fsS -H "X-aws-ec2-metadata-token: $${IMDS_TOKEN}" "$${IMDS}/meta-data/instance-id")
+AVAILABILITY_ZONE=$(curl -fsS -H "X-aws-ec2-metadata-token: $${IMDS_TOKEN}" "$${IMDS}/meta-data/placement/availability-zone")
+
+[[ -n "$${INSTANCE_ID}" && -n "$${AVAILABILITY_ZONE}" ]] || error "Unable to read instance identity from IMDS"
+
+# providerID lets the node janitor (and later cluster-autoscaler / CCM)
+# map Kubernetes nodes back to EC2 instances.
+PROVIDER_ID="aws:///$${AVAILABILITY_ZONE}/$${INSTANCE_ID}"
+log "Provider ID: $${PROVIDER_ID}"
 
 # -------------------------------------------------------------------
 # Network readiness (NAT Gateway route propagation)
@@ -324,7 +358,7 @@ log "Verifying containerd"
 systemctl is-active --quiet containerd \
     || error "containerd is not running"
 
-if ! containerd config dump | grep -qE 'SystemdCgroup[[:space:]]*=[[:space:]]*true'; then
+if ! grep -qE 'SystemdCgroup[[:space:]]*=[[:space:]]*true' <<< "$(containerd config dump)"; then
     log "DEBUG: dumping live containerd config for diagnosis"
     containerd config dump
     error "containerd SystemdCgroup is not enabled"
@@ -419,6 +453,8 @@ nodeRegistration:
   kubeletExtraArgs:
     - name: "node-ip"
       value: "$${NODE_IP}"
+    - name: "provider-id"
+      value: "$${PROVIDER_ID}"
 
 ---
 
@@ -432,15 +468,180 @@ networking:
   podSubnet: "$${POD_CIDR}"
   serviceSubnet: "$${SERVICE_CIDR}"
 
+apiServer:
+  # 127.0.0.1/localhost: lets operators use the API through an SSM
+  # port-forward (scripts/kubeconfig.sh) with full TLS verification.
+  certSANs:
+    - "$${API_ENDPOINT}"
+    - "127.0.0.1"
+    - "localhost"
+  extraArgs:
+    - name: encryption-provider-config
+      value: /etc/kubernetes/enc/encryption-config.yaml
+    - name: audit-policy-file
+      value: /etc/kubernetes/audit/policy.yaml
+    - name: audit-log-path
+      value: /var/log/kubernetes/audit/audit.log
+    - name: audit-log-maxage
+      value: "30"
+    - name: audit-log-maxbackup
+      value: "10"
+    - name: audit-log-maxsize
+      value: "100"
+    - name: profiling
+      value: "false"
+  extraVolumes:
+    - name: encryption-config
+      hostPath: /etc/kubernetes/enc
+      mountPath: /etc/kubernetes/enc
+      readOnly: true
+      pathType: DirectoryOrCreate
+    - name: audit-policy
+      hostPath: /etc/kubernetes/audit
+      mountPath: /etc/kubernetes/audit
+      readOnly: true
+      pathType: DirectoryOrCreate
+    - name: audit-logs
+      hostPath: /var/log/kubernetes/audit
+      mountPath: /var/log/kubernetes/audit
+      readOnly: false
+      pathType: DirectoryOrCreate
+
+# Metrics endpoints bound on the node IP so Prometheus can scrape them;
+# still authenticated, and only reachable inside the node security groups.
+controllerManager:
+  extraArgs:
+    - name: bind-address
+      value: "0.0.0.0"
+    - name: profiling
+      value: "false"
+
+scheduler:
+  extraArgs:
+    - name: bind-address
+      value: "0.0.0.0"
+    - name: profiling
+      value: "false"
+
+etcd:
+  local:
+    extraArgs:
+      - name: listen-metrics-urls
+        value: "http://127.0.0.1:2381,http://$${NODE_IP}:2381"
+
 ---
 
 apiVersion: kubelet.config.k8s.io/v1beta1
 kind: KubeletConfiguration
 
 cgroupDriver: systemd
+# Kubelets request CA-signed serving certs (approved in-cluster by
+# kubelet-csr-approver), so metrics-server no longer needs
+# --kubelet-insecure-tls. Propagates to every joining worker.
+serverTLSBootstrap: true
+rotateCertificates: true
+authentication:
+  anonymous:
+    enabled: false
+  webhook:
+    enabled: true
+authorization:
+  mode: Webhook
+readOnlyPort: 0
+
+---
+
+apiVersion: kubeproxy.config.k8s.io/v1alpha1
+kind: KubeProxyConfiguration
+metricsBindAddress: "0.0.0.0:10249"
 KUBEADM
 
 chmod 600 "$${KUBEADM_CONFIG}"
+
+# -------------------------------------------------------------------
+# Secrets encryption at rest
+# -------------------------------------------------------------------
+# The key is kept in SSM so a rebuilt control plane restoring an etcd
+# snapshot can still decrypt it. A rebuild REUSES an existing key; the
+# put uses no --overwrite, so a transient read error can never silently
+# replace a key that encrypted existing data.
+
+log "Configuring secrets encryption at rest"
+
+# Instance-profile credentials can lag on first boot; make sure they work
+# before deciding whether an encryption key already exists.
+retry "verifying AWS credentials" \
+    aws sts get-caller-identity --region "$${AWS_REGION}"
+
+if ENC_KEY=$(aws ssm get-parameter --region "$${AWS_REGION}" --name "$${SSM_ENC_KEY_PATH}" \
+        --with-decryption --query 'Parameter.Value' --output text 2>/dev/null) && [[ -n "$${ENC_KEY}" ]]; then
+    log "Reusing existing encryption key from SSM"
+else
+    ENC_KEY=$(head -c 32 /dev/urandom | base64)
+    retry "storing encryption key in SSM" \
+        aws ssm put-parameter --region "$${AWS_REGION}" --name "$${SSM_ENC_KEY_PATH}" \
+            --value "$${ENC_KEY}" --type SecureString
+fi
+
+install -d -m 0700 /etc/kubernetes/enc
+umask 077
+cat > /etc/kubernetes/enc/encryption-config.yaml <<ENCCFG
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources:
+      - secrets
+    providers:
+      - secretbox:
+          keys:
+            - name: key1
+              secret: $${ENC_KEY}
+      - identity: {}
+ENCCFG
+umask 022
+unset ENC_KEY
+
+# -------------------------------------------------------------------
+# API server audit policy
+# -------------------------------------------------------------------
+
+log "Writing audit policy"
+
+install -d -m 0755 /etc/kubernetes/audit /var/log/kubernetes/audit
+cat > /etc/kubernetes/audit/policy.yaml <<'AUDIT'
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - RequestReceived
+rules:
+  # High-volume, low-value noise.
+  - level: None
+    users: ["system:kube-proxy"]
+    verbs: ["watch"]
+    resources:
+      - group: ""
+        resources: ["endpoints", "services", "services/status"]
+  - level: None
+    nonResourceURLs: ["/healthz*", "/livez*", "/readyz*", "/version", "/metrics"]
+  - level: None
+    resources:
+      - group: ""
+        resources: ["events"]
+      - group: "coordination.k8s.io"
+        resources: ["leases"]
+  # Never log secret payloads — metadata only.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets", "configmaps", "serviceaccounts/token"]
+      - group: "authentication.k8s.io"
+        resources: ["tokenreviews"]
+  # Who changed what, with the request body.
+  - level: Request
+    verbs: ["create", "update", "patch", "delete", "deletecollection"]
+  # Everything else.
+  - level: Metadata
+AUDIT
 
 # -------------------------------------------------------------------
 # kubeadm preflight
@@ -561,15 +762,10 @@ done
 
 log "Generating worker join command"
 
-# NOTE: default kubeadm bootstrap tokens expire after 24h. If workers can
-# join later than that (e.g. ASG scale-out), this token will be stale and
-# joins will fail with no obvious link back to "the token expired". Needs
-# a deliberate choice: `--ttl 0` for a non-expiring token (simpler, but a
-# standing bootstrap credential), or a separate rotation mechanism that
-# reissues the token and updates SSM periodically. Left as-is pending that
-# decision — see review notes.
+# Tokens live 24h; the k8s-join-refresh timer (installed below) reissues
+# one every 12h so ASG scale-out / replacement workers can always join.
 JOIN_CMD=$(
-    kubeadm token create --print-join-command
+    kubeadm token create --ttl 24h --print-join-command
 )
 
 [[ -n "$${JOIN_CMD}" ]] || error "Failed to generate worker join command"
@@ -606,6 +802,193 @@ retry "verifying SSM parameter" \
         --with-decryption \
         --output text
 
+# -------------------------------------------------------------------
+# Maintenance timers
+# -------------------------------------------------------------------
+
+log "Installing maintenance scripts and timers"
+
+cat > /etc/default/k8s-maintenance <<ENVFILE
+AWS_REGION=$${AWS_REGION}
+SSM_PATH=$${SSM_PATH}
+ETCD_BACKUP_BUCKET=$${ETCD_BACKUP_BUCKET}
+BACKUP_KMS_KEY_ARN=$${BACKUP_KMS_KEY_ARN}
+CLUSTER_NAME=$${CLUSTER_NAME}
+KUBECONFIG=/etc/kubernetes/admin.conf
+GITOPS_REPO_URL=$${GITOPS_REPO_URL}
+GITOPS_REVISION=$${GITOPS_REVISION}
+ARGOCD_CHART_VERSION=$${ARGOCD_CHART_VERSION}
+HELM_VERSION=$${HELM_VERSION}
+HELM_SHA256=$${HELM_SHA256}
+ENVFILE
+chmod 600 /etc/default/k8s-maintenance
+
+# --- join token refresh -------------------------------------------------
+cat > /usr/local/bin/k8s-join-refresh <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+JOIN_CMD=$(kubeadm token create --ttl 24h --print-join-command)
+aws ssm put-parameter --region "$AWS_REGION" --name "$SSM_PATH" \
+    --value "$JOIN_CMD" --type SecureString --overwrite >/dev/null
+echo "join command refreshed"
+SCRIPT
+
+# --- node janitor ---------------------------------------------------------
+# Without a cloud-controller-manager nothing removes Node objects for
+# terminated instances (ASG replacement / scale-in). Delete NotReady nodes
+# whose EC2 instance no longer exists or is terminated.
+cat > /usr/local/bin/k8s-node-janitor <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.providerID}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' |
+while read -r node provider ready; do
+    [[ "$ready" == "True" || -z "$provider" ]] && continue
+    instance_id="$${provider##*/}"
+    # Only an explicit NotFound means "gone"; any other API error (throttling,
+    # credentials) must never lead to deleting a node that may still be alive.
+    if ! state=$(aws ec2 describe-instances --region "$AWS_REGION" --instance-ids "$instance_id" \
+            --query 'Reservations[0].Instances[0].State.Name' --output text 2>&1); then
+        if grep -q "InvalidInstanceID.NotFound" <<<"$state"; then
+            state="not-found"
+        else
+            echo "skipping $node: cannot determine state of $instance_id: $state" >&2
+            continue
+        fi
+    fi
+    if [[ "$state" == "terminated" || "$state" == "shutting-down" || "$state" == "not-found" ]]; then
+        echo "deleting node $node ($instance_id is $state)"
+        kubectl delete node "$node" --wait=false
+    fi
+done
+SCRIPT
+
+# --- etcd + PKI backup ----------------------------------------------------
+cat > /usr/local/bin/etcd-backup <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+[[ -n "$ETCD_BACKUP_BUCKET" ]] || { echo "backups disabled"; exit 0; }
+ts=$(date -u +%Y%m%dT%H%M%SZ)
+work=$(mktemp -d)
+trap 'rm -rf -- "$${work:?}"' EXIT
+ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 \
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt \
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key \
+    snapshot save "$work/etcd-$ts.db"
+# PKI (cluster CA, SA keys) + encryption config are required to restore.
+tar -C /etc/kubernetes -czf "$work/pki-$ts.tgz" pki enc
+if [[ -n "$BACKUP_KMS_KEY_ARN" ]]; then
+    sse=(--sse aws:kms --sse-kms-key-id "$BACKUP_KMS_KEY_ARN")
+else
+    sse=(--sse AES256)
+fi
+for f in "$work"/*; do
+    aws s3 cp --region "$AWS_REGION" --only-show-errors "$${sse[@]}" \
+        "$f" "s3://$ETCD_BACKUP_BUCKET/$CLUSTER_NAME/$(basename "$f")"
+done
+echo "backup $ts uploaded"
+SCRIPT
+
+# --- ArgoCD bootstrap (one-shot hand-off to GitOps) ------------------------
+# Installs ArgoCD from the same chart + values file that ArgoCD later uses
+# to manage itself (gitops/apps/platform/argocd.yaml), then applies the
+# root app-of-apps. Idempotent; retried by systemd until it succeeds.
+cat > /usr/local/bin/argocd-bootstrap <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+[[ -n "$GITOPS_REPO_URL" ]] || { echo "no GitOps repo configured"; exit 0; }
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$${work:?}"' EXIT
+
+if ! grep -q "v$HELM_VERSION" <<<"$(helm version --short 2>/dev/null || true)"; then
+    tgz="helm-v$HELM_VERSION-linux-amd64.tar.gz"
+    curl -fsSL -o "$work/$tgz" "https://get.helm.sh/$tgz"
+    echo "$HELM_SHA256  $work/$tgz" | sha256sum -c -
+    tar -xzf "$work/$tgz" -C "$work"
+    install -m 0755 "$work/linux-amd64/helm" /usr/local/bin/helm
+fi
+
+git clone --quiet --depth 1 --branch "$GITOPS_REVISION" "$GITOPS_REPO_URL" "$work/repo"
+
+helm upgrade --install argocd argo-cd \
+    --repo https://argoproj.github.io/argo-helm \
+    --version "$ARGOCD_CHART_VERSION" \
+    --namespace argocd --create-namespace \
+    --values "$work/repo/gitops/values/argocd/values.yaml" \
+    --wait --timeout 15m
+
+kubectl apply -f "$work/repo/gitops/bootstrap/root-app.yaml"
+touch /var/lib/argocd-bootstrap.done
+echo "ArgoCD bootstrapped; GitOps now owns the cluster"
+SCRIPT
+
+chmod 0750 /usr/local/bin/k8s-join-refresh /usr/local/bin/k8s-node-janitor /usr/local/bin/etcd-backup /usr/local/bin/argocd-bootstrap
+
+cat > /etc/systemd/system/argocd-bootstrap.service <<'UNIT'
+[Unit]
+Description=Bootstrap ArgoCD and the root GitOps application (runs once)
+After=kubelet.service network-online.target
+ConditionPathExists=!/var/lib/argocd-bootstrap.done
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/k8s-maintenance
+ExecStart=/usr/local/bin/argocd-bootstrap
+Restart=on-failure
+RestartSec=60
+UNIT
+
+# systemd units: <name>.service + <name>.timer
+install_timer() {
+    local name="$1" schedule="$2" description="$3"
+    cat > "/etc/systemd/system/$${name}.service" <<UNIT
+[Unit]
+Description=$${description}
+After=kubelet.service network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/k8s-maintenance
+ExecStart=/usr/local/bin/$${name}
+UNIT
+    cat > "/etc/systemd/system/$${name}.timer" <<UNIT
+[Unit]
+Description=$${description} (timer)
+
+[Timer]
+OnCalendar=$${schedule}
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
+install_timer k8s-join-refresh "*-*-* 00/12:00:00" "Refresh kubeadm worker join token in SSM"
+install_timer k8s-node-janitor "*:0/10"            "Delete Node objects for terminated EC2 instances"
+install_timer etcd-backup      "*-*-* 00/6:00:00"  "Snapshot etcd and PKI to S3"
+
+if [[ -n "$${ETCD_BACKUP_BUCKET}" ]]; then
+    log "Installing etcdctl v$${ETCD_VERSION}"
+    ETCD_ARCH=$(dpkg --print-architecture)
+    ETCD_TGZ="etcd-v$${ETCD_VERSION}-linux-$${ETCD_ARCH}.tar.gz"
+    retry "downloading etcdctl" curl -fsSL -o "/tmp/$${ETCD_TGZ}" \
+        "https://github.com/etcd-io/etcd/releases/download/v$${ETCD_VERSION}/$${ETCD_TGZ}"
+    tar -xzf "/tmp/$${ETCD_TGZ}" -C /tmp
+    install -m 0755 "/tmp/etcd-v$${ETCD_VERSION}-linux-$${ETCD_ARCH}/etcdctl" /usr/local/bin/etcdctl
+    rm -rf "/tmp/$${ETCD_TGZ}" "/tmp/etcd-v$${ETCD_VERSION}-linux-$${ETCD_ARCH}"
+fi
+
+systemctl daemon-reload
+systemctl enable --now k8s-join-refresh.timer k8s-node-janitor.timer
+if [[ -n "$${ETCD_BACKUP_BUCKET}" ]]; then
+    systemctl enable --now etcd-backup.timer
+    retry "initial etcd backup" systemctl start etcd-backup.service
+fi
+
 log "Final Kubernetes verification"
 
 kubectl --kubeconfig=/etc/kubernetes/admin.conf cluster-info
@@ -621,6 +1004,14 @@ aws ssm put-parameter \
     --value "READY" \
     --type "String" \
     --overwrite
+
+# ArgoCD pods need workers, which only start after the READY signal above,
+# so the hand-off runs asynchronously (journalctl -u argocd-bootstrap).
+if [[ -n "$${GITOPS_REPO_URL}" ]]; then
+    log "Starting ArgoCD bootstrap in the background"
+    systemctl daemon-reload
+    systemctl start --no-block argocd-bootstrap.service
+fi
 
 echo "============================================================"
 echo "[bootstrap] Kubernetes control plane bootstrap COMPLETE"

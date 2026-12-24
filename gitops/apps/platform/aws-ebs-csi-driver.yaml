@@ -1,0 +1,36 @@
+# Dynamic EBS volumes + the default gp3 StorageClass. Must be Healthy
+# before anything that creates PVCs (observability is wave 10).
+# AWS credentials come from the worker instance profile (Terraform attaches
+# AmazonEBSCSIDriverPolicy).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aws-ebs-csi-driver
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  project: platform
+  sources:
+    - repoURL: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+      chart: aws-ebs-csi-driver
+      targetRevision: 2.70.0
+      helm:
+        valueFiles:
+          - $values/gitops/values/aws-ebs-csi-driver/values.yaml
+    - repoURL: https://github.com/alimf/cloud-native.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
