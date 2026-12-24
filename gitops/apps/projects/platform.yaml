@@ -1,0 +1,28 @@
+# Cluster add-ons owned by the platform team. Broad cluster-scoped rights
+# (CRDs, webhooks, RBAC), but only from pinned chart repos and this repo,
+# and only into the namespaces listed here.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  description: Cluster add-ons (CNI-adjacent, storage, ingress, security, GitOps itself)
+  sourceRepos:
+    - https://github.com/alimf/cloud-native.git
+    - https://argoproj.github.io/argo-helm
+    - https://postfinance.github.io/kubelet-csr-approver
+    - https://kubernetes-sigs.github.io/metrics-server
+    - https://kubernetes-sigs.github.io/aws-ebs-csi-driver
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+    - server: https://kubernetes.default.svc
+      namespace: kube-system
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"
+  orphanedResources:
+    warn: true

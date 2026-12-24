@@ -21,8 +21,9 @@ environments/
   dev/aws/
     k8s/             # all-in-one scratch cluster (public API, single NAT)
     ec2/             # standalone EC2 demo
-kustomize/           # legacy add-on install (being replaced by gitops/)
 ```
+
+Cluster add-ons are not installed by Terraform. The control plane bootstraps **ArgoCD**, which then syncs everything from [`gitops/`](../gitops/README.md).
 
 ## What gets deployed (`environments/prod/aws/*`)
 
@@ -39,6 +40,7 @@ kustomize/           # legacy add-on install (being replaced by gitops/)
 | Join flow | kubeadm join command in SSM SecureString, re-issued every 12h (24h tokens) |
 | Node hygiene | Janitor timer deletes Node objects of terminated instances (no CCM needed) |
 | Backups | etcd snapshot + PKI every 6h → S3 (KMS, versioned, 30-day retention) |
+| GitOps hand-off | CP installs ArgoCD (pinned chart, checksum-verified Helm) and applies the root app |
 | Node access | SSM Session Manager only — no bastion, no SSH, no public IPs |
 
 ## Stack versions
@@ -92,6 +94,7 @@ TLS stays fully verified, because the API certificate includes `127.0.0.1`. Boot
 - **Worker changes** (instance type, AMI, bootstrap script) create a new launch template version, and the ASG then rolls workers. Nodes are replaced, not drained, so run stateless workloads with PDBs.
 - **Control plane changes** are deliberately ignored after creation (`ignore_changes`). To rebuild, run `terraform apply -replace='module.kubernetes.aws_instance.control_plane[0]'`, then restore etcd: [runbook](docs/runbooks/etcd-restore.md).
 - **Maintenance timers** run on the control plane (`systemctl list-timers`): `k8s-join-refresh`, `k8s-node-janitor`, `etcd-backup`.
+- **ArgoCD bootstrap** is a one-shot unit that retries until it succeeds: `journalctl -u argocd-bootstrap`. It skips itself once `/var/lib/argocd-bootstrap.done` exists.
 
 ## Notable engineering challenges
 

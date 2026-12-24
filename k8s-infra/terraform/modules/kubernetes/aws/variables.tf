@@ -219,6 +219,38 @@ variable "deletion_protection" {
   default     = false
 }
 
+# --- GitOps hand-off ---------------------------------------------------
+
+variable "gitops_repo_url" {
+  description = "Git repo ArgoCD bootstraps from (must contain gitops/values/argocd/values.yaml and gitops/bootstrap/root-app.yaml). null = skip."
+  type        = string
+  default     = null
+}
+
+variable "gitops_revision" {
+  description = "Branch or tag of the GitOps repo used for the bootstrap"
+  type        = string
+  default     = "main"
+}
+
+variable "argocd_chart_version" {
+  description = "argo-cd Helm chart version — keep equal to gitops/apps/platform/argocd.yaml"
+  type        = string
+  default     = "10.20.14"
+}
+
+variable "helm_version" {
+  description = "Helm CLI version used for the one-time ArgoCD install"
+  type        = string
+  default     = "4.3.3"
+}
+
+variable "helm_sha256" {
+  description = "sha256 of helm-v<helm_version>-linux-amd64.tar.gz (from get.helm.sh/<tarball>.sha256sum)"
+  type        = string
+  default     = "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656"
+}
+
 # --- Access ----------------------------------------------------------
 
 variable "key_name" {

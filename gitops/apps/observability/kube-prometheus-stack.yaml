@@ -3,16 +3,18 @@ kind: Application
 metadata:
   name: kube-prometheus-stack
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10" # after storage (EBS CSI) is Healthy
 spec:
-  project: default
+  project: observability
   sources:
     - repoURL: https://prometheus-community.github.io/helm-charts
       chart: kube-prometheus-stack
       targetRevision: 65.5.1
       helm:
         valueFiles:
-          - $values/manifests/observability/kube-prometheus-stack/values.yaml
-    - repoURL: https://github.com/alimf/k8s-gitops.git
+          - $values/gitops/values/kube-prometheus-stack/values.yaml
+    - repoURL: https://github.com/alimf/cloud-native.git
       targetRevision: main
       ref: values
   destination:
@@ -24,3 +26,10 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+      - ServerSideApply=true # large CRDs exceed client-side apply annotation limits
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

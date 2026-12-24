@@ -58,5 +58,9 @@ module "kubernetes" {
   backup_kms_key_arn  = try(data.aws_kms_alias.platform[0].target_key_arn, null)
   deletion_protection = var.deletion_protection
 
+  # GitOps hand-off: ArgoCD is installed once, then manages the cluster.
+  gitops_repo_url = var.gitops_repo_url
+  gitops_revision = var.gitops_revision
+
   tags = local.common_tags
 }

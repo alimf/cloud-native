@@ -1,0 +1,38 @@
+# ArgoCD manages itself. Chart version and values MUST match what the
+# control plane bootstrap installs (argocd_chart_version in Terraform);
+# after bootstrap, change them only here.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+spec:
+  project: platform
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-cd
+      targetRevision: 10.20.14
+      helm:
+        releaseName: argocd
+        valueFiles:
+          - $values/gitops/values/argocd/values.yaml
+    - repoURL: https://github.com/alimf/cloud-native.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

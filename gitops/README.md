@@ -1,92 +1,92 @@
-# k8s-gitops
+# gitops
 
-GitOps repo for ArgoCD, using the app-of-apps pattern to bootstrap and manage
-an observability stack (metrics, logs, traces) on Kubernetes.
+ArgoCD app-of-apps for the cluster. Git is the source of truth: after the one-time bootstrap, nothing in the cluster is changed by hand.
 
-## Prerequisites
+## Bootstrap (automatic)
 
-- A Kubernetes cluster with ArgoCD already installed in the `argocd` namespace.
-  This repo does **not** install ArgoCD itself — it only bootstraps Applications
-  into an existing ArgoCD.
-- A default `StorageClass` available in the cluster (Loki, Tempo, Grafana and
-  Prometheus all request PersistentVolumeClaims).
+1. `terraform apply` of `k8s-infra/terraform/environments/prod/aws/k8s` brings up the cluster.
+2. The control plane's `argocd-bootstrap` service clones this repo and runs `helm install argo-cd` with [`values/argocd/values.yaml`](values/argocd/values.yaml). It then applies [`bootstrap/root-app.yaml`](bootstrap/root-app.yaml). Its log: `journalctl -u argocd-bootstrap` on the control plane.
+3. `root` syncs everything under `apps/`, including ArgoCD itself, which manages itself from that point on.
 
-## Architecture
+To bootstrap by hand on an existing cluster with ArgoCD installed: `kubectl apply -f gitops/bootstrap/root-app.yaml`.
 
-`root-app.yaml` is applied once, manually, to bootstrap everything else:
+## Layout
 
 ```
-root-app.yaml  (Application, app-of-apps)
-  └─ watches apps/ (recurse: true)
-       └─ apps/observability/*.yaml  (one Application per component)
+bootstrap/root-app.yaml            # the only manifest applied outside GitOps
+apps/                              # watched recursively by `root`
+  projects/                        # AppProjects (wave -10)
+  platform/                        # cluster add-ons
+  observability/                   # metrics / logs / traces (wave 10)
+values/<component>/values.yaml     # Helm values, referenced as $values/gitops/values/...
 ```
 
-Each component Application uses ArgoCD's **multi-source** pattern:
-one source pulls the Helm chart from its upstream repo, the second source
-(`ref: values`) points back at this git repo to supply the values file from
-`manifests/observability/<component>/values.yaml`. This keeps chart pins and
-value overrides versioned together without vendoring chart code.
+Each Helm-based Application uses the **multi-source** pattern. One source is the pinned upstream chart, and the other (`ref: values`) is this repo, which supplies the values file. Chart pins and overrides are versioned together, without vendoring charts.
 
-All Applications set `syncPolicy.automated: { prune: true, selfHeal: true }`,
-so once bootstrapped, pushing changes to `main` is enough — nothing needs to
-be applied manually again.
+## Sync order
 
-### Repo layout
+ArgoCD normally reports no health for `Application` resources, so app-of-apps waves wouldn't wait for one another. A Lua health check in `values/argocd/values.yaml` restores it, so each wave below is **Healthy** before the next one starts.
 
-```
-root-app.yaml                              # bootstrap Application (apply manually, once)
-apps/observability/                        # one ArgoCD Application manifest per component
-manifests/observability/<component>/values.yaml   # Helm values referenced by the matching Application
-```
+| Wave | Application | Project | Why here |
+|---:|---|---|---|
+| -10 | AppProjects | — | everything else references them |
+| -5 | `argocd` | platform | self-management |
+| -3 | `kubelet-csr-approver` | platform | kubelets use CA-signed serving certs; `logs`, `exec` and metrics need them |
+| -2 | `aws-ebs-csi-driver` (+ default `gp3` StorageClass, encrypted) | platform | PVCs below need storage |
+| 0 | `metrics-server` | platform | `kubectl top`, HPAs (kubelet TLS verified) |
+| 10 | kube-prometheus-stack, loki, tempo, promtail, otel-collector | observability | needs storage |
 
-## Components
+## AppProjects
 
-| Component             | Chart repo                                              | Version  | Purpose                        |
-|------------------------|----------------------------------------------------------|----------|---------------------------------|
-| kube-prometheus-stack | prometheus-community/helm-charts                          | 65.5.1   | Prometheus, Alertmanager, Grafana |
-| loki                   | grafana/helm-charts                                       | 6.24.0   | Log storage (single binary)     |
-| tempo                  | grafana/helm-charts                                       | 1.10.3   | Trace storage (single binary)   |
-| promtail               | grafana/helm-charts                                       | 6.16.6   | Log shipper → Loki              |
-| otel-collector         | open-telemetry/opentelemetry-helm-charts                  | 0.108.0  | OTLP receiver, fans out to Prometheus/Loki/Tempo |
+Projects limit each Application to approved **source repos** and **destination namespaces**. The `default` project is used only by `root`.
 
-All components deploy into the `observability` namespace (auto-created via
-`CreateNamespace=true`).
+| Project | Sources | Namespaces |
+|---|---|---|
+| `platform` | this repo, argo-helm, kubelet-csr-approver, metrics-server, aws-ebs-csi-driver | `argocd`, `kube-system` |
+| `observability` | this repo, prometheus-community, grafana, open-telemetry | `observability`, `kube-system` |
 
-## Deploying / bootstrapping
+A new chart repo or namespace has to be added to its project first. CI fails otherwise.
+
+## CI (`.github/workflows/gitops-ci.yml`)
+
+Every PR touching `gitops/` runs:
+
+1. **yamllint**
+2. **Policy checks** (`scripts/gitops_render.py`): each Application's project exists, its repos and namespace are allowed, and every `$values/...` file exists. This catches what ArgoCD would otherwise reject only at sync time.
+3. **Render**: `helm template` of every pinned chart with its real values. Invalid values fail here, not in the cluster.
+4. **kubeconform** (strict) against Kubernetes 1.37.4 schemas plus the CRD catalog.
+
+Run it locally:
 
 ```bash
-kubectl apply -f root-app.yaml
+python3 scripts/gitops_render.py /tmp/rendered && \
+kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.37.4 \
+  -schema-location default \
+  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+  gitops/apps gitops/bootstrap /tmp/rendered
 ```
 
-Then watch it sync:
+## Adding a component
+
+1. Add `apps/<area>/<name>.yaml`, following an existing Application. Pin `targetRevision`, set `project` and a sync wave.
+2. Add `values/<name>/values.yaml`.
+3. If its chart repo or namespace is new, add it to the AppProject.
+4. Open a PR. CI renders it, and after merge `root` picks it up.
+
+## Access
+
+The cluster is internal-only. To reach the ArgoCD UI:
 
 ```bash
-kubectl get applications -n argocd -w
-# or
-argocd app list
-argocd app get kube-prometheus-stack
+scripts/kubeconfig.sh prod-k8s us-east-1 tunnel   # separate shell
+kubectl -n argocd port-forward svc/argocd-server 8443:443
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
 ```
 
-## Adding a new component
+An ingress with internal TLS is added with cert-manager in the platform add-ons step.
 
-1. Add `apps/observability/<name>.yaml` — an ArgoCD `Application` following the
-   existing multi-source pattern (chart source + `ref: values` source).
-2. Add `manifests/observability/<name>/values.yaml` with the Helm overrides.
-3. Commit and push — `root-app`'s recursive directory watch picks it up automatically.
+## Known gaps
 
-## Known gaps / TODO
-
-- **Grafana admin password is currently hardcoded in plaintext**
-  (`manifests/observability/kube-prometheus-stack/values.yaml`). Replace with
-  a sealed-secrets/External Secrets–backed value before this leaves a lab
-  environment.
-- **No resource requests/limits** on Loki, Tempo, Promtail, or otel-collector —
-  only Prometheus has them set. Add them before running on a shared/constrained
-  cluster.
-- **Promtail is in Grafana's deprecation path** in favor of Grafana Alloy —
-  evaluate migrating log shipping to Alloy.
-- **All Applications use ArgoCD's `default` AppProject** — fine for a single
-  learner cluster, but should be scoped (repo/destination/RBAC) if this grows
-  beyond that.
-- Chart versions are pinned manually in each `apps/observability/*.yaml` —
-  check for newer releases with `helm search repo <repo>/<chart>` before bumping.
+- **Grafana admin password is plaintext** in `values/kube-prometheus-stack/values.yaml`. It moves to External Secrets in the platform add-ons step.
+- **Promtail is deprecated** in favour of Grafana Alloy, and the otel-collector `loki` exporter is deprecated. Both are replaced in the observability step.
+- **Chart versions** are pinned by hand. Dependabot can't see ArgoCD Applications; Renovate's `argocd` manager can.

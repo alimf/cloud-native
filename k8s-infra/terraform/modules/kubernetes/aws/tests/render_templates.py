@@ -28,6 +28,11 @@ SAMPLE = {
     "etcd_backup_bucket": "prod-k8s-etcd-backup-000000000000-us-east-1",
     "etcd_version": "3.6.18",
     "backup_kms_key_arn": "",
+    "gitops_repo_url": "https://github.com/alimf/cloud-native.git",
+    "gitops_revision": "main",
+    "argocd_chart_version": "10.20.14",
+    "helm_version": "4.3.3",
+    "helm_sha256": "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
 }
 
 
@@ -35,10 +40,10 @@ def render(text: str, name: str) -> str:
     if "%{" in text:
         sys.exit(f"{name}: template directives are not supported by this renderer")
     text = text.replace("$${", "\0")
-    missing = set(re.findall(r"\$\{([a-z_]+)\}", text)) - SAMPLE.keys()
+    missing = set(re.findall(r"\$\{([a-z0-9_]+)\}", text)) - SAMPLE.keys()
     if missing:
         sys.exit(f"{name}: unknown template variables {sorted(missing)}")
-    text = re.sub(r"\$\{([a-z_]+)\}", lambda m: SAMPLE[m.group(1)], text)
+    text = re.sub(r"\$\{([a-z0-9_]+)\}", lambda m: SAMPLE[m.group(1)], text)
     return text.replace("\0", "${")
 
 

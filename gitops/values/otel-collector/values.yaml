@@ -1,4 +1,10 @@
 mode: deployment
+
+# The loki + prometheusremotewrite exporters below exist only in the contrib
+# distribution. (Loki exporter is deprecated; moving to Loki's native OTLP
+# endpoint is part of the observability step.)
+image:
+  repository: otel/opentelemetry-collector-contrib
 config:
   receivers:
     otlp:
