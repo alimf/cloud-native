@@ -19,15 +19,15 @@ variable "cluster_name" {
 }
 
 variable "kubernetes_version" {
-  description = "Kubernetes version to install (e.g. 1.31.0)"
+  description = "Kubernetes version to install (e.g. 1.37.4)"
   type        = string
-  default     = "1.31.0"
+  default     = "1.37.4"
 }
 
 variable "calico_version" {
   description = "Calico CNI version to install"
   type        = string
-  default     = "3.29.0"
+  default     = "3.33.1"
 }
 
 # ── Network ───────────────────────────────────────────────────

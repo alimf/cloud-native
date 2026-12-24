@@ -21,7 +21,6 @@ module "network" {
 module "kubernetes" {
   source = "../../../../modules/kubernetes/aws"
 
-  aws_region                  = var.aws_region
   cluster_name                = var.cluster_name
   kubernetes_version          = var.kubernetes_version
   calico_version              = var.calico_version
@@ -39,4 +38,11 @@ module "kubernetes" {
   api_server_allowed_cidrs    = var.api_server_allowed_cidrs
   key_name                    = var.key_name
   tags                        = local.common_tags
+
+  # Dev keeps an internet-facing API (restricted by api_server_allowed_cidrs
+  # on the NLB security group); prod is internal-only.
+  api_server_internal    = false
+  ingress_allowed_cidrs  = [module.network.vpc_cidr]
+  nodeport_allowed_cidrs = [module.network.vpc_cidr]
+  enable_etcd_backup     = true
 }

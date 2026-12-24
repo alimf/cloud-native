@@ -8,9 +8,14 @@ output "control_plane_private_ips" {
   value       = module.kubernetes.control_plane_private_ips
 }
 
-output "worker_private_ips" {
-  description = "Private IPs of worker nodes"
-  value       = module.kubernetes.worker_private_ips
+output "worker_asg_name" {
+  description = "Worker Auto Scaling group"
+  value       = module.kubernetes.worker_asg_name
+}
+
+output "ingress_nlb_dns" {
+  description = "Internal ingress NLB DNS name"
+  value       = module.kubernetes.ingress_nlb_dns
 }
 
 output "ssm_join_command_path" {
