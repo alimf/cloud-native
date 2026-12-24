@@ -52,6 +52,16 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: terraform test (modules with tests/, mock providers)
+        run: |
+          set -euo pipefail
+          for dir in $(find "$TF_ROOT/modules" -type d -name tests -exec dirname {} \; | sort); do
+            echo "::group::test $dir"
+            terraform -chdir="$dir" init -backend=false -input=false >/dev/null
+            terraform -chdir="$dir" test
+            echo "::endgroup::"
+          done
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.tflint.d/plugins
@@ -82,7 +92,7 @@ jobs:
   plan:
     name: plan (${{ matrix.stack }})
     needs: static
-    if: vars.AWS_PLAN_ROLE_ARN != ''
+    if: vars.AWS_PLAN_ROLE_ARN != '' && vars.TF_STATE_BUCKET != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -92,9 +102,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Only stacks with a remote (S3) backend. Add prod/aws/k8s when it exists.
+        # Only stacks with a remote (S3) backend.
         stack:
           - environments/prod/aws/bootstrap
+          - environments/prod/aws/network
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,9 +125,11 @@ jobs:
       - name: terraform plan
         id: plan
         working-directory: ${{ env.TF_ROOT }}/${{ matrix.stack }}
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
         run: |
           set -euo pipefail
-          terraform init -input=false
+          terraform init -input=false -backend-config="bucket=${TF_STATE_BUCKET}"
           set +e
           terraform plan -lock-timeout=5m -no-color -detailed-exitcode -out=tfplan > plan.txt 2>&1
           code=$?
