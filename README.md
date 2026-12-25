@@ -1,190 +1,149 @@
 # cloud-native
 
-## Overview
+[![infra-ci](https://github.com/alimf/cloud-native/actions/workflows/infra-ci.yml/badge.svg?branch=main)](https://github.com/alimf/cloud-native/actions/workflows/infra-ci.yml)
+[![gitops-ci](https://github.com/alimf/cloud-native/actions/workflows/gitops-ci.yml/badge.svg?branch=main)](https://github.com/alimf/cloud-native/actions/workflows/gitops-ci.yml)
+[![security](https://github.com/alimf/cloud-native/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/alimf/cloud-native/actions/workflows/security.yml)
 
-- Self-managed Kubernetes platform on AWS EC2 (kubeadm). No EKS.
-- Infrastructure as code with Terraform. Cluster add-ons delivered by GitOps (ArgoCD).
-- CI on GitHub Actions; AWS access through OIDC only (no static keys).
-- Internal-only cluster: no public endpoints; operator access through AWS SSM.
-- Single environment, prod-grade (`prod`); `dev` is a scratch stack.
-- Single control plane for now; HA is deferred until the full platform cycle works.
-- Microservices can live in this repo or in external repos (onboarding in a later step).
+A self-managed Kubernetes platform on AWS EC2, built with kubeadm rather than EKS. Terraform provisions the infrastructure, and ArgoCD delivers everything that runs in the cluster.
 
-## Repository layout
+- **Private by default:** no public endpoints, bastion or SSH. Operators connect through AWS SSM.
+- **No static credentials:** GitHub Actions uses OIDC, and secret values never enter Git.
+- **Checked before merge:** every chart is rendered and schema-validated, and security guarantees are covered by `terraform test`.
 
-- `k8s-infra/terraform/modules/` holds reusable modules, one per capability and cloud:
-  - `tfstate/aws`: KMS key, plus a versioned, TLS-only S3 state bucket
-  - `github-oidc/aws`: GitHub Actions → AWS IAM roles, scoped per repo, branch or environment
-  - `ecr/aws`: image repositories (immutable tags, scan on push, KMS)
-  - `network/aws`: VPC, subnets, NAT per AZ, VPC endpoints, flow logs
-  - `kubernetes/aws`: control plane, worker ASG, API and ingress NLBs, IAM, etcd backups, bootstrap templates
-- `k8s-infra/terraform/environments/` holds the root stacks:
-  - `prod/aws/bootstrap`: state bucket, KMS, ECR, CI roles
-  - `prod/aws/network`: VPC (3 AZs)
-  - `prod/aws/k8s`: cluster; reads network outputs through remote state
-  - `dev/aws/k8s`: all-in-one scratch cluster
-  - `dev/aws/ec2`: standalone EC2 demo
-- `k8s-infra/docs/` holds the engineering challenge log and runbooks (etcd restore).
-- `gitops/` is the ArgoCD app-of-apps:
-  - `bootstrap/root-app.yaml`: the only manifest applied outside GitOps
-  - `apps/projects`: AppProjects (allowed repos and namespaces)
-  - `apps/platform`: argocd, kubelet-csr-approver, aws-ebs-csi-driver, metrics-server, external-secrets (+ stores)
-  - `apps/observability`: kube-prometheus-stack, loki, tempo, promtail, otel-collector
-  - `values/<component>/values.yaml`: Helm values
-  - `manifests/<area>/`: plain manifests (ClusterSecretStores, ExternalSecrets)
-- `scripts/`:
-  - `kubeconfig.sh`: fetches the kubeconfig over SSM, and opens the API and ingress tunnels
-  - `gitops_render.py`: GitOps policy checks plus `helm template` of every app
-- `.github/`: CI workflows, Dependabot, CODEOWNERS
+**Status:** the infrastructure, GitOps, observability and secrets layers are written and covered by CI. Live validation on AWS is the next milestone, and there is no ingress controller yet. See the [roadmap](#roadmap).
 
 ## Architecture
 
-- Network:
-  - VPC `10.20.0.0/16` across 3 AZs
-  - public subnets hold only the NAT gateways
-  - nodes sit in private subnets with no public IPs
-  - one NAT gateway per AZ
-  - interface endpoints for SSM, EC2, ECR, STS, Logs, KMS, ELB, ASG, plus an S3 gateway endpoint
-  - VPC flow logs; the default security group denies everything
-- API server:
-  - internal NLB on `:6443` with its own security group, cross-zone
-  - client IP is not preserved, which fixes NLB hairpinning
-- Ingress:
-  - internal NLB on `80/443` → worker NodePorts `30080/30443`
-  - owned by Terraform (no cloud-controller-manager)
-- Control plane:
-  - 1 × t3.medium, Ubuntu 24.04
-  - IMDSv2 only, encrypted gp3 volume
-- Workers:
-  - ASG of 3–6 × t3.large across 3 AZs, built from a launch template
-  - rolling instance refresh
-- CNI: Calico (NetworkPolicy-capable)
-- Cluster hardening:
-  - secrets encrypted at rest (secretbox; the key is kept in SSM)
-  - API audit log
-  - kubelet webhook authn/authz, anonymous auth off, read-only port off
-  - kubelet serving certs signed by the cluster CA (auto-approved)
-  - profiling disabled
-- Control-plane timers:
-  - join-token refresh in SSM (12h)
-  - node janitor (10m)
-  - etcd + PKI backup to S3 (6h)
-- GitOps hand-off:
-  - the control plane installs ArgoCD once (pinned chart, Helm checksum verified)
-  - it then applies the root app; ArgoCD manages itself from there
-- Storage: EBS CSI driver, with a default `gp3` StorageClass (encrypted, WaitForFirstConsumer)
-- Secrets:
-  - External Secrets Operator syncs from SSM and Secrets Manager
-  - no secret values in Git
-  - worker IAM is read-only, scoped to the `external-secrets` prefixes
+```mermaid
+flowchart LR
+  operator["Operator"] -->|"SSM port-forward"| cp
+  gha["GitHub Actions"] -->|"OIDC"| aws["AWS APIs"]
+  git["This repo: gitops/"] -->|"pulled by"| argo
 
-## Versions
+  subgraph vpc["VPC 10.20.0.0/16, private subnets, 3 AZs"]
+    api["Internal NLB :6443"] --> cp["Control plane<br/>1 x t3.medium"]
+    ing["Internal NLB :80/:443"] --> workers["Worker ASG<br/>3-6 x t3.large"]
+    workers --> api
+    argo["ArgoCD"] -.->|"runs on"| workers
+  end
 
-- Kubernetes `1.37.4`
-- Calico `3.33.1`
-- etcdctl `3.6.18`
-- Terraform `1.17.3`, AWS provider `~> 6.56`
-- ArgoCD chart `10.20.14` (app `v3.6.7`)
-- Helm `4.3.3`
+  cp -->|"etcd + PKI every 6h"| s3["S3 backups"]
+  ssm["SSM / Secrets Manager"] -->|"External Secrets"| workers
+```
 
-## CI / security
+| Area | Design |
+|---|---|
+| Network | One NAT gateway per AZ, VPC endpoints for AWS APIs, flow logs, default security group denies all |
+| Load balancing | Terraform-owned internal NLBs (no cloud controller manager); ingress goes to NodePorts `30080`/`30443` |
+| Nodes | Ubuntu 24.04, IMDSv2 only, encrypted gp3, no public IPs; workers replaced by rolling instance refresh |
+| Cluster security | Secrets encrypted at rest, API audit log, kubelet webhook authn/authz, CA-signed kubelet certificates |
+| CNI and storage | Calico; EBS CSI with an encrypted default `gp3` StorageClass |
+| Secrets | External Secrets Operator with read-only IAM access to dedicated prefixes |
+| Observability | Prometheus, Grafana, Loki, Tempo, OpenTelemetry Collector |
+| Self-maintenance | Timers for join-token refresh (12h), stale-node cleanup (10m) and etcd backup (6h) |
 
-- `infra-ci.yml`:
-  - `terraform fmt`, `validate`, `test`
-  - tflint (AWS ruleset)
-  - shellcheck on the rendered bootstrap scripts
-  - Trivy config scan (blocking on HIGH/CRITICAL)
-  - OIDC `terraform plan` posted as a PR comment
-- `gitops-ci.yml`:
-  - yamllint
-  - AppProject and values policy checks
-  - argo-cd pin parity between Terraform and GitOps
-  - `helm template` of every chart
-  - kubeconform strict
-- `security.yml`: gitleaks secret scan (on PRs, `main`, and weekly)
-- Supply chain:
-  - actions pinned by commit SHA
-  - least-privilege `permissions`
-  - Dependabot for actions and Terraform
-- IAM:
-  - plan role: read-only
-  - apply role: only from the `production` GitHub environment
-  - ECR push role: only from `main`, only into the `prod-k8s/*` repos
+The control plane is a single node by design until the full platform cycle works end to end.
 
-## Deploy (prod)
+### Versions
 
-- Bootstrap (once):
-  - `terraform -chdir=k8s-infra/terraform/environments/prod/aws/bootstrap init && … apply`
-  - migrate its state to S3 (steps in `bootstrap/backend.tf`)
-- Network:
-  - `terraform -chdir=…/prod/aws/network init -backend-config="bucket=$TF_STATE_BUCKET"`
-  - then `apply`
-- Cluster:
-  - `export TF_VAR_state_bucket=$TF_STATE_BUCKET`
-  - `terraform -chdir=…/prod/aws/k8s init -backend-config="bucket=$TF_STATE_BUCKET"`
-  - then `apply`
-- GitHub setup:
-  - repo variables `AWS_PLAN_ROLE_ARN`, `AWS_ECR_PUSH_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`
-  - a `production` environment with required reviewers, holding `AWS_APPLY_ROLE_ARN`
-  - branch protection on `main`
+| Kubernetes | Calico | etcdctl | ArgoCD chart | Helm | Terraform | AWS provider |
+|---|---|---|---|---|---|---|
+| `1.37.4` | `3.33.1` | `3.6.18` | `10.20.14` | `4.3.3` | `1.17.3` | `~> 6.56` |
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| [`k8s-infra/terraform/modules/`](k8s-infra/terraform/modules) | Reusable modules: `tfstate`, `github-oidc`, `ecr`, `network`, `kubernetes` |
+| [`k8s-infra/terraform/environments/`](k8s-infra/terraform/environments) | Root stacks: `prod/aws/{bootstrap,network,k8s}`; `dev/` is scratch |
+| [`k8s-infra/docs/`](k8s-infra/docs) | Runbooks and the engineering challenge log |
+| [`gitops/`](gitops) | ArgoCD app-of-apps: Applications, AppProjects, Helm values, manifests |
+| [`scripts/`](scripts) | `kubeconfig.sh` (cluster access), `gitops_render.py` (policy checks and chart rendering) |
+| [`.github/`](.github) | CI workflows, Dependabot, CODEOWNERS |
+
+## Deploy
+
+**You need** Terraform, AWS CLI v2 and AWS credentials for the target account. These commands create billable resources.
+
+```bash
+cd k8s-infra/terraform/environments/prod/aws
+
+# 1. State bucket, KMS, ECR and CI roles (once, starting from local state)
+terraform -chdir=bootstrap init
+terraform -chdir=bootstrap apply
+export TF_STATE_BUCKET=$(terraform -chdir=bootstrap output -raw state_bucket_name)
+# Now migrate this stack's state to S3: steps in bootstrap/backend.tf
+
+# 2. Network
+terraform -chdir=network init -backend-config="bucket=$TF_STATE_BUCKET"
+terraform -chdir=network apply
+
+# 3. Cluster; the control plane then installs ArgoCD, which syncs gitops/
+export TF_VAR_state_bucket=$TF_STATE_BUCKET
+terraform -chdir=k8s init -backend-config="bucket=$TF_STATE_BUCKET"
+terraform -chdir=k8s apply
+```
+
+Then configure GitHub, using the role ARNs from `terraform -chdir=bootstrap output github_role_arns`:
+
+- **Repository variables:** `AWS_PLAN_ROLE_ARN`, `AWS_ECR_PUSH_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`
+- **`production` environment:** required reviewers, plus the variable `AWS_APPLY_ROLE_ARN`
+- **`main`:** branch protection
 
 ## Access
 
-- Requires the AWS CLI v2, `session-manager-plugin` and `kubectl`.
-- `scripts/kubeconfig.sh prod-k8s us-east-1 fetch` → `~/.kube/prod-k8s.conf`
-- `scripts/kubeconfig.sh prod-k8s us-east-1 tunnel` → API at `https://127.0.0.1:16443`, TLS verified
-- `scripts/kubeconfig.sh prod-k8s us-east-1 ingress` → `http://127.0.0.1:8080` and `https://127.0.0.1:8443`
-- ArgoCD UI: `kubectl -n argocd port-forward svc/argocd-server 8443:443`
-- Node shell: `aws ssm start-session --target <instance-id>`
-- Bootstrap logs:
-  - `/var/log/init.log`
-  - `journalctl -u argocd-bootstrap`
+**You need** AWS CLI v2, [`session-manager-plugin`](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) and `kubectl`. Run from the repository root:
 
-## Docs
+```bash
+scripts/kubeconfig.sh prod-k8s us-east-1 fetch    # writes ~/.kube/prod-k8s.conf
+scripts/kubeconfig.sh prod-k8s us-east-1 tunnel   # keep running; use a second shell below
 
-- Infra details: `k8s-infra/README.md`
-- GitOps details: `gitops/README.md`
-- etcd restore runbook: `k8s-infra/docs/runbooks/etcd-restore.md`
-- Engineering challenge log: `k8s-infra/docs/challenges/README.md`
+export KUBECONFIG=~/.kube/prod-k8s.conf
+kubectl get nodes
+kubectl -n argocd get applications
+```
 
-## Next steps
+| Target | How |
+|---|---|
+| ArgoCD UI | `kubectl -n argocd port-forward svc/argocd-server 8444:443`, then `https://127.0.0.1:8444` |
+| Ingress | `scripts/kubeconfig.sh prod-k8s us-east-1 ingress`, then `http://127.0.0.1:8080` or `https://127.0.0.1:8443` |
+| Node shell | `aws ssm start-session --target <instance-id>` |
+| Bootstrap logs (on the node) | `/var/log/init.log`; ArgoCD install: `journalctl -u argocd-bootstrap` on the control plane |
 
-- [ ] **Live validation of steps 1–4:**
-  - apply bootstrap → network → k8s
-  - check nodes are Ready
-  - check ArgoCD apps are Synced/Healthy
-  - check the first etcd backup reaches S3
-- [x] **External Secrets Operator:** SSM and Secrets Manager stores, read-only IAM prefixes, Grafana admin password moved out of Git (ephemeral, never in Terraform state)
-- [ ] **Step 5 — platform add-ons:**
-  - ingress-nginx as NodePort 30080/30443 behind the internal NLB
-  - cert-manager with an internal CA `ClusterIssuer`
-  - Kyverno: Pod Security `restricted`, requests and limits required, no `:latest`, ECR-only images, cosign signature verification
-  - default-deny NetworkPolicies per workload namespace
-  - Trivy Operator (Falco optional)
-  - Velero backups to S3
-- [ ] **Step 6 — observability hardening:**
-  - upgrade the pinned charts
-  - set requests and limits on every component
-  - replace Promtail with Grafana Alloy
-  - send logs to Loki's native OTLP endpoint
-  - set retention and PVC sizes
-  - route Alertmanager alerts
-  - add ServiceMonitors for ArgoCD and the control plane
-- [ ] **Step 7 — service delivery:**
-  - reusable `service-build.yml` workflow: test → build → SBOM (syft) → Trivy image scan → push to ECR (tag = git SHA) → cosign keyless sign + SLSA provenance → GitOps tag-bump PR
-  - standard `microservice` Helm chart: Deployment, Service, Ingress, HPA, PDB, ServiceMonitor, NetworkPolicy, ExternalSecret
-  - `workloads` AppProject, plus an ApplicationSet (git-files generator) for services from this repo or from external repos
-  - onboarding doc
-- [ ] **Step 8 — end-to-end proof:**
-  - sample `hello` service: push → build → sign → deploy → `curl` through the ingress returns 200
-  - Kyverno rejects unsigned and `:latest` images
-- [ ] **`infra-cd.yml`:** `terraform apply` of the reviewed plan, gated by the `production` environment
-- [ ] **Renovate:** keep the ArgoCD Application chart pins up to date (Dependabot can't see them)
-- [ ] **Commit `.terraform.lock.hcl`:** remove it from `.gitignore` for reproducible provider versions
-- [ ] **Later — HA and scale:**
-  - 3 control-plane nodes (`--certificate-key` join)
-  - Cluster Autoscaler (ASG tags and `providerID` are already in place)
-  - pod-level AWS credentials instead of the instance profile, then IMDS hop limit 1
-  - KMS v2 encryption provider
-  - SSO for ArgoCD
-  - multi-cloud modules
+## CI and supply chain
+
+| Workflow | Checks |
+|---|---|
+| `infra-ci` | Terraform fmt, validate and test; tflint; shellcheck on rendered bootstrap scripts; Trivy (blocks on HIGH/CRITICAL); plan posted to the PR once the AWS variables are set |
+| `gitops-ci` | yamllint, AppProject policy, ArgoCD version parity, `helm template` of every chart, strict kubeconform |
+| `security` | gitleaks on PRs, `main` and weekly |
+
+Actions are pinned by commit SHA. The three CI roles are separate: plan is read-only, apply works only from the `production` environment, and ECR push works only from `main`.
+
+## Documentation
+
+- [Infrastructure](k8s-infra/README.md): stacks, operations and maintenance
+- [GitOps](gitops/README.md): sync order, adding a component, managing secrets
+- [etcd restore runbook](k8s-infra/docs/runbooks/etcd-restore.md)
+- [Engineering challenge log](k8s-infra/docs/challenges/README.md)
+- [CLAUDE.md](CLAUDE.md): contributor rules, verification commands and known pitfalls, for people and coding agents
+
+## Roadmap
+
+**Done:** steps 1–4 (AWS foundation, network, cluster, GitOps), cluster hardening and External Secrets Operator.
+
+- [ ] **Live validation:** apply all three stacks; confirm nodes are Ready, ArgoCD apps are Synced/Healthy and the first etcd backup reaches S3
+- [ ] **Step 5, platform add-ons**
+  - ingress-nginx on NodePorts `30080`/`30443`; cert-manager with an internal CA `ClusterIssuer`
+  - Kyverno: Pod Security `restricted`, required requests and limits, no `:latest`, ECR-only images, cosign verification
+  - default-deny NetworkPolicies per workload namespace; Trivy Operator (Falco optional); Velero backups to S3
+- [ ] **Step 6, observability hardening**
+  - upgrade charts; replace Promtail with Grafana Alloy; send logs to Loki's native OTLP endpoint
+  - set requests, limits, retention and PVC sizes; route Alertmanager; add ServiceMonitors for ArgoCD and the control plane
+- [ ] **Step 7, service delivery**
+  - reusable `service-build.yml`: test → build → SBOM (syft) → Trivy scan → ECR push (tag = git SHA) → cosign keyless signature and SLSA provenance → GitOps tag-bump PR
+  - `microservice` Helm chart: Deployment, Service, Ingress, HPA, PDB, ServiceMonitor, NetworkPolicy, ExternalSecret
+  - `workloads` AppProject, ApplicationSet (git-files generator) for services in this or external repos, onboarding guide
+- [ ] **Step 8, end-to-end proof:** a sample `hello` service returns 200 through the ingress; Kyverno rejects unsigned and `:latest` images
+- [ ] **Automation:** `infra-cd.yml` applies the reviewed plan behind the `production` environment; Renovate updates ArgoCD chart pins; `.terraform.lock.hcl` files are committed
+- [ ] **Later:** three-node control plane, Cluster Autoscaler, pod-level AWS credentials (then IMDS hop limit 1), KMS v2 encryption provider, ArgoCD SSO, multi-cloud modules
