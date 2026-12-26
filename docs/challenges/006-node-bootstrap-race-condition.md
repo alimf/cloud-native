@@ -1,4 +1,4 @@
-# Fix: Worker Node Bootstrap Race Condition & Join Failures
+# 006 — Worker node bootstrap race condition and join failures
 
 ## Summary
 
@@ -29,7 +29,7 @@ context deadline exceeded
 3. **`user_data` exceeded EC2's 16,384-byte limit** once the control-plane
    script grew, causing `terraform apply` to reject the instance.
 4. **containerd 2.x schema mismatch** on `SystemdCgroup` — same root cause
-   as `README-containerd-systemdcgroup-fix.md`.
+   as [005](005-containerd-systemdcgroup.md).
 
 ## Resolution
 
@@ -62,7 +62,7 @@ context deadline exceeded
    user_data_base64 = base64gzip(templatefile("${path.module}/templates/control_plane.sh.tftpl", { ... }))
    ```
 4. **containerd fix** — already covered by the whitespace-tolerant `sed`
-    + diagnostic dump in `README-containerd-systemdcgroup-fix.md`.
+    + diagnostic dump in [005](005-containerd-systemdcgroup.md).
 
 ## Verification
 
@@ -76,10 +76,10 @@ context deadline exceeded
 
 ## Follow-ups
 
-- **Join token TTL:** still on default (24h). Needs a decision before
-  adding an ASG — either `--ttl 0` (non-expiring) or a rotation
-  mechanism. Flagged, not yet resolved.
-- **Control-plane health endpoint:** current gate only checks that the
-  SSM parameter exists, not that the API server is actually healthy.
-  A dedicated readiness check (SSM doc or S3 flag) would be more
-  precise than inferring readiness from the join parameter alone.
+Both were resolved later:
+
+- **Join token TTL:** the `k8s-join-refresh` timer reissues the 24h token
+  every 12h.
+- **Control-plane readiness:** the control plane publishes an explicit
+  `READY` status to SSM after `/readyz` passes, and Terraform waits for
+  that instead of the join parameter.

@@ -3,13 +3,13 @@ name: infra-ci
 on:
   pull_request:
     paths:
-      - "k8s-infra/terraform/**"
+      - "terraform/**"
       - "scripts/**"
       - ".github/workflows/infra-ci.yml"
   push:
     branches: [main]
     paths:
-      - "k8s-infra/terraform/**"
+      - "terraform/**"
       - ".github/workflows/infra-ci.yml"
 
 permissions:
@@ -21,7 +21,7 @@ concurrency:
 
 env:
   TF_VERSION: "1.17.3"
-  TF_ROOT: k8s-infra/terraform
+  TF_ROOT: terraform
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
 
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.tflint.d/plugins
-          key: tflint-${{ hashFiles('k8s-infra/terraform/.tflint.hcl') }}
+          key: tflint-${{ hashFiles('terraform/.tflint.hcl') }}
 
       - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
         with:

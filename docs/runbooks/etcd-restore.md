@@ -24,7 +24,7 @@ The secrets-encryption key is also kept in SSM (`terraform output ssm_encryption
 2. **Replace the instance.** This re-runs bootstrap and creates a fresh, empty cluster with new PKI.
 
    ```bash
-   terraform -chdir=environments/prod/aws/k8s apply -replace='module.kubernetes.aws_instance.control_plane[0]'
+   terraform -chdir=terraform/environments/prod/aws/k8s apply -replace='module.kubernetes.aws_instance.control_plane[0]'
    ```
 
 3. **Open a shell on the new control plane**

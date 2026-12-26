@@ -178,7 +178,7 @@ log "Provider ID: $${PROVIDER_ID}"
 # Network readiness (NAT Gateway route propagation)
 # -------------------------------------------------------------------
 # Protects against the same route-propagation race documented in
-# README-private-subnet-connectivity-fix.md: instances can boot before
+# docs/challenges/004-private-subnet-timeouts.md: instances can boot before
 # the NAT Gateway route is actually usable, causing apt/curl timeouts.
 
 log "Waiting for outbound network connectivity..."
@@ -333,7 +333,7 @@ containerd config default > "$${CONTAINERD_CONFIG}"
 # cgroup driver. Match is whitespace-tolerant since containerd builds
 # (e.g. Docker's containerd.io package) don't always format the TOML
 # key identically across versions — see
-# README-containerd-systemdcgroup-fix.md.
+# docs/challenges/005-containerd-systemdcgroup.md.
 sed -i -E \
     's/(SystemdCgroup[[:space:]]*=[[:space:]]*)false/\1true/' \
     "$${CONTAINERD_CONFIG}"

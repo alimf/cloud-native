@@ -11,8 +11,8 @@ updates:
 
   - package-ecosystem: terraform
     directories:
-      - /k8s-infra/terraform/environments/*/aws/*
-      - /k8s-infra/terraform/modules/*/aws
+      - /terraform/environments/*/aws/*
+      - /terraform/modules/*/aws
     schedule:
       interval: weekly
     groups:

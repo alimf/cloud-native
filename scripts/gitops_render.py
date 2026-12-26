@@ -61,7 +61,7 @@ def check_external_secrets(errors):
 
 def check_argocd_pin(apps, errors):
     """Bootstrap (Terraform) and self-management (GitOps) must install the same chart."""
-    tf_vars = ROOT / "k8s-infra/terraform/modules/kubernetes/aws/variables.tf"
+    tf_vars = ROOT / "terraform/modules/kubernetes/aws/variables.tf"
     m = re.search(r'variable "argocd_chart_version" \{.*?default\s*=\s*"([^"]+)"', tf_vars.read_text(), re.S)
     if not m:
         errors.append(f"{tf_vars.relative_to(ROOT)}: argocd_chart_version default not found")

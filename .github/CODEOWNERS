@@ -1,5 +1,6 @@
 # Require owner review for everything; tighten per-path as the team grows.
 *                         @alimf
-/k8s-infra/               @alimf
+/terraform/               @alimf
+/docs/                    @alimf
 /gitops/                  @alimf
 /.github/                 @alimf
