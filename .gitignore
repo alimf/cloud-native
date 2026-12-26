@@ -36,3 +36,7 @@ secrets.yml
 *.key
 values.local.yaml
 values.override.yaml
+
+# Claude Code: personal settings (.claude/settings.json is shared)
+.claude/settings.local.json
+CLAUDE.local.md

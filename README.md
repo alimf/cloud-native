@@ -60,6 +60,7 @@ The control plane is a single node by design until the full platform cycle works
 | [`scripts/`](scripts) | `kubeconfig.sh` (cluster access), `gitops_render.py` (policy checks and chart rendering) |
 | [`docs/`](docs) | Runbooks and the engineering challenge log |
 | [`.github/`](.github) | CI workflows, Dependabot, CODEOWNERS |
+| [`.claude/`](.claude) | Shared Claude Code permissions and the `verify` skill |
 
 ## Deploy
 
