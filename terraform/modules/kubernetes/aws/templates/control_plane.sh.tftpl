@@ -657,7 +657,9 @@ kubeadm init phase preflight --config "$${KUBEADM_CONFIG}"
 
 log "Initializing Kubernetes control plane"
 
-kubeadm init --config "$${KUBEADM_CONFIG}" --upload-certs
+# Output is written to LOG_FILE: keep the join token and certificate key out of it.
+kubeadm init --config "$${KUBEADM_CONFIG}" --upload-certs \
+    --skip-token-print --skip-certificate-key-print
 
 # -------------------------------------------------------------------
 # Configure kubectl for root
@@ -795,11 +797,13 @@ retry "publishing worker join command to SSM" \
 
 log "Verifying SSM parameter"
 
+# Print only the version: the value contains a live join token.
 retry "verifying SSM parameter" \
     aws ssm get-parameter \
         --region "$${AWS_REGION}" \
         --name "$${SSM_PATH}" \
         --with-decryption \
+        --query 'Parameter.Version' \
         --output text
 
 # -------------------------------------------------------------------
