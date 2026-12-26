@@ -192,10 +192,13 @@ log "Configuring containerd"
 mkdir -p /etc/containerd
 containerd config default > "$${CONTAINERD_CONFIG}"
 
-# Enable SystemdCgroup so kubelet and containerd share the same cgroup driver
-sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' "$${CONTAINERD_CONFIG}"
+# Enable SystemdCgroup so kubelet and containerd share the same cgroup driver.
+# Whitespace-tolerant: see docs/challenges/005-containerd-systemdcgroup.md.
+sed -i -E \
+    's/(SystemdCgroup[[:space:]]*=[[:space:]]*)false/\1true/' \
+    "$${CONTAINERD_CONFIG}"
 
-if ! grep -q 'SystemdCgroup = true' "$${CONTAINERD_CONFIG}"; then
+if ! grep -qE 'SystemdCgroup[[:space:]]*=[[:space:]]*true' "$${CONTAINERD_CONFIG}"; then
     log "DEBUG: dumping generated containerd config for diagnosis"
     cat "$${CONTAINERD_CONFIG}"
     error "Failed to enable SystemdCgroup in containerd config"
