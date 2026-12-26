@@ -1,10 +1,10 @@
-# gitops
+# GitOps
 
-ArgoCD app-of-apps for the cluster. Git is the source of truth: after the one-time bootstrap, nothing in the cluster is changed by hand.
+Everything that runs in the cluster, delivered by ArgoCD using the app-of-apps pattern. Git is the source of truth: after the one-time bootstrap, nothing in the cluster is changed by hand.
 
 ## Bootstrap (automatic)
 
-1. `terraform apply` of `k8s-infra/terraform/environments/prod/aws/k8s` brings up the cluster.
+1. `terraform apply` of `terraform/environments/prod/aws/k8s` brings up the cluster.
 2. The control plane's `argocd-bootstrap` service clones this repo and runs `helm install argo-cd` with [`values/argocd/values.yaml`](values/argocd/values.yaml). It then applies [`bootstrap/root-app.yaml`](bootstrap/root-app.yaml). Its log: `journalctl -u argocd-bootstrap` on the control plane.
 3. `root` syncs everything under `apps/`, including ArgoCD itself, which manages itself from that point on.
 
@@ -30,7 +30,7 @@ ArgoCD normally reports no health for `Application` resources, so app-of-apps wa
 
 | Wave | Application | Project | Why here |
 |---:|---|---|---|
-| -10 | AppProjects | — | everything else references them |
+| -10 | AppProjects | n/a | everything else references them |
 | -5 | `argocd` | platform | self-management |
 | -3 | `kubelet-csr-approver` | platform | kubelets use CA-signed serving certs; `logs`, `exec` and metrics need them |
 | -2 | `aws-ebs-csi-driver` (+ default `gp3` StorageClass, encrypted) | platform | PVCs below need storage |
@@ -51,24 +51,16 @@ Projects limit each Application to approved **source repos** and **destination n
 
 A new chart repo or namespace has to be added to its project first. CI fails otherwise.
 
-## CI (`.github/workflows/gitops-ci.yml`)
+## Checks
 
-Every PR touching `gitops/` runs:
+[`gitops-ci`](../.github/workflows/gitops-ci.yml) runs on every PR that touches `gitops/`:
 
 1. **yamllint**
-2. **Policy checks** (`scripts/gitops_render.py`): each Application's project exists, its repos and namespace are allowed, and every `$values/...` file exists. This catches what ArgoCD would otherwise reject only at sync time.
-3. **Render**: `helm template` of every pinned chart with its real values. Invalid values fail here, not in the cluster.
-4. **kubeconform** (strict) against Kubernetes 1.37.4 schemas plus the CRD catalog.
+2. **Policy checks** ([`scripts/gitops_render.py`](../scripts/gitops_render.py)): projects allow each Application's repos and namespace, referenced files exist, the ArgoCD chart version matches Terraform, and each ExternalSecret uses a store that admits its namespace.
+3. **Render:** `helm template` of every pinned chart with its real values.
+4. **kubeconform** (strict) against the Kubernetes and CRD schemas. Resources without a published schema are skipped.
 
-Run it locally:
-
-```bash
-python3 scripts/gitops_render.py /tmp/rendered && \
-kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.37.4 \
-  -schema-location default \
-  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-  gitops/apps gitops/bootstrap gitops/manifests /tmp/rendered
-```
+To run them locally, see [CLAUDE.md](../CLAUDE.md#verify).
 
 ## Adding a component
 
@@ -77,45 +69,46 @@ kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.37.4 
 3. If its chart repo or namespace is new, add it to the AppProject.
 4. Open a PR. CI renders it, and after merge `root` picks it up.
 
-## Access
+## ArgoCD access
 
-The cluster is internal-only. To reach the ArgoCD UI:
+Open the API tunnel and the UI as described in the [root README](../README.md#access), then log in as `admin` with:
 
 ```bash
-scripts/kubeconfig.sh prod-k8s us-east-1 tunnel   # separate shell
-kubectl -n argocd port-forward svc/argocd-server 8443:443
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
 ```
 
-An ingress with internal TLS is added with cert-manager in the platform add-ons step.
+## Secrets
 
-## Secrets (External Secrets Operator)
+External Secrets Operator (ESO) copies values from AWS into Kubernetes Secrets, so none are stored in Git.
 
-- No secret values are stored in Git. ESO syncs them from AWS into Kubernetes Secrets.
-- Backends: `ClusterSecretStore` `aws-parameter-store` (SSM) and `aws-secrets-manager`.
-- Credentials: the worker instance profile. Terraform (`enable_external_secrets`) scopes it **read-only** to:
-  - SSM: `/k8s/<cluster>/external-secrets/*`
-  - Secrets Manager: `<cluster>/external-secrets/*`
-  - nothing else under `/k8s/<cluster>/*` (join command, encryption key)
-- Store `conditions` list which namespaces may use each store. Today that is only `observability`.
-- Grafana admin:
-  - Terraform generates the password ephemerally and writes it with SSM `value_wo`, so it is never in Terraform state
-  - SSM key: `/k8s/prod-k8s/external-secrets/observability/grafana-admin-password`
-  - `ExternalSecret` `grafana-admin` creates the Secret that `grafana.admin.existingSecret` points to
-- Read the Grafana password: `kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d`
-- Rotate:
-  - `aws ssm put-parameter --overwrite --type SecureString --name <key> --value <new>`, or bump `value_wo_version` in `prod/aws/k8s`
-  - ESO refreshes within 1h; force it with `kubectl -n observability annotate externalsecret grafana-admin force-sync=$(date +%s) --overwrite`
-  - restart Grafana afterwards
-- Add a secret:
-  1. Store it under the prefix.
-  2. Add an `ExternalSecret` in `manifests/<area>/`.
-  3. Add its namespace to the store's `conditions`.
-- CI checks that every ExternalSecret references an existing ClusterSecretStore that admits its namespace.
-- If the SSM parameter is missing, `observability-secrets` stays Degraded and wave 10 waits.
-- Caveat: any pod on a worker can use the instance profile, so scoping relies on the IAM prefixes. Pod-level credentials are a listed next step.
+| `ClusterSecretStore` | Backend | Readable prefix |
+|---|---|---|
+| `aws-parameter-store` | SSM Parameter Store | `/k8s/<cluster>/external-secrets/` |
+| `aws-secrets-manager` | Secrets Manager | `<cluster>/external-secrets/` |
+
+ESO authenticates with the worker instance profile, which has read-only access to these prefixes. Any pod on a worker can use the same profile, so the IAM prefixes are the real boundary until pod-level credentials exist. Each store's `conditions` also limit which namespaces may use it; today that is only `observability`.
+
+**Add a secret**
+
+1. Store the value in AWS under one of the prefixes.
+2. Add an `ExternalSecret` in `manifests/<area>/`.
+3. Add its namespace to the store's `conditions`.
+
+**Grafana admin password**
+
+Terraform generates it and writes it to SSM without storing it in state. If the parameter is missing, `observability-secrets` stays Degraded and wave 10 does not start.
+
+```bash
+# Read
+kubectl -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
+
+# Rotate: bump value_wo_version in prod/aws/k8s and apply, then sync now instead of within 1h
+kubectl -n observability annotate externalsecret grafana-admin force-sync=$(date +%s) --overwrite
+```
+
+Grafana applies the admin password only when its database is first created. After rotating, also run `grafana cli admin reset-admin-password` in the Grafana pod.
 
 ## Known gaps
 
-- **Promtail is deprecated** in favour of Grafana Alloy, and the otel-collector `loki` exporter is deprecated. Both are replaced in the observability step.
+- **Promtail is deprecated** in favour of Grafana Alloy, and the otel-collector `loki` exporter is deprecated. Both are replaced in roadmap step 6.
 - **Chart versions** are pinned by hand. Dependabot can't see ArgoCD Applications; Renovate's `argocd` manager can.

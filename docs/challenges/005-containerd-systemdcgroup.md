@@ -1,4 +1,4 @@
-# Fix: containerd `SystemdCgroup` not enabled during worker bootstrap
+# 005 — containerd `SystemdCgroup` not enabled during worker bootstrap
 
 ## Summary
 

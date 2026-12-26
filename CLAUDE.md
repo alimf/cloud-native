@@ -12,7 +12,7 @@ Working rules for this repository, for coding agents and human contributors. Arc
 
 ## Where to change things
 
-Terraform paths are relative to `k8s-infra/terraform/`.
+Terraform paths are relative to `terraform/`.
 
 | To change | Edit |
 |---|---|
@@ -22,6 +22,7 @@ Terraform paths are relative to `k8s-infra/terraform/`.
 | Module tests | `modules/*/aws/tests/` (`terraform test` with mock providers, plus the template renderer) |
 | Cluster add-on | `gitops/apps/<area>/<name>.yaml` and `gitops/values/<name>/values.yaml` |
 | Plain manifests | `gitops/manifests/<area>/` |
+| Runbooks and challenge log | `docs/` |
 | Allowed chart repos and namespaces | `gitops/apps/projects/` |
 
 ## Workflow
@@ -37,14 +38,14 @@ Run from the repository root. If a tool is missing, download a pinned binary int
 **Terraform and scripts**
 
 ```bash
-terraform fmt -check -recursive k8s-infra/terraform
+terraform fmt -check -recursive terraform
 terraform -chdir=<stack> init -backend=false && terraform -chdir=<stack> validate   # every stack under environments/
-terraform -chdir=k8s-infra/terraform/modules/<m>/aws init -backend=false
-terraform -chdir=k8s-infra/terraform/modules/<m>/aws test                           # modules with tests/
-tflint --chdir=k8s-infra/terraform --init --config=$PWD/k8s-infra/terraform/.tflint.hcl
-tflint --chdir=k8s-infra/terraform --recursive --config=$PWD/k8s-infra/terraform/.tflint.hcl
-python3 k8s-infra/terraform/modules/kubernetes/aws/tests/render_templates.py /tmp/r && shellcheck -S warning /tmp/r/*.sh scripts/*.sh
-trivy config --severity HIGH,CRITICAL --ignorefile .trivyignore --exit-code 1 k8s-infra/terraform
+terraform -chdir=terraform/modules/<m>/aws init -backend=false
+terraform -chdir=terraform/modules/<m>/aws test   # modules with tests/
+tflint --chdir=terraform --init --config=$PWD/terraform/.tflint.hcl
+tflint --chdir=terraform --recursive --config=$PWD/terraform/.tflint.hcl
+python3 terraform/modules/kubernetes/aws/tests/render_templates.py /tmp/r && shellcheck -S warning /tmp/r/*.sh scripts/*.sh
+trivy config --severity HIGH,CRITICAL --ignorefile .trivyignore --exit-code 1 terraform
 ```
 
 **GitOps and workflows**
@@ -72,7 +73,7 @@ kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.37.4 
 
 - In `*.tftpl`, write shell variables as `$${VAR}`; `${var}` is a Terraform template variable.
 - A new template variable must be passed in `nodes.tf` and added to `SAMPLE` in `tests/render_templates.py`.
-- The control plane ignores changes to `ami`, `user_data` and `user_data_base64`, so template edits only reach new instances (`terraform apply -replace=…`). Replacing it means restoring etcd: see [the runbook](k8s-infra/docs/runbooks/etcd-restore.md).
+- The control plane ignores changes to `ami`, `user_data` and `user_data_base64`, so template edits only reach new instances (`terraform apply -replace=…`). Replacing it means restoring etcd: see [the runbook](docs/runbooks/etcd-restore.md).
 - Worker launch-template changes trigger a rolling ASG refresh. Nodes are replaced, not drained.
 - Adding security groups to an existing NLB forces replacement, which changes the API endpoint DNS name.
 - Backends take the bucket at init: `-backend-config="bucket=$TF_STATE_BUCKET"`. `prod/aws/k8s` also needs `TF_VAR_state_bucket`.

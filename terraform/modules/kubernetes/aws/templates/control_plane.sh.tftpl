@@ -178,7 +178,7 @@ log "Provider ID: $${PROVIDER_ID}"
 # Network readiness (NAT Gateway route propagation)
 # -------------------------------------------------------------------
 # Protects against the same route-propagation race documented in
-# README-private-subnet-connectivity-fix.md: instances can boot before
+# docs/challenges/004-private-subnet-timeouts.md: instances can boot before
 # the NAT Gateway route is actually usable, causing apt/curl timeouts.
 
 log "Waiting for outbound network connectivity..."
@@ -333,7 +333,7 @@ containerd config default > "$${CONTAINERD_CONFIG}"
 # cgroup driver. Match is whitespace-tolerant since containerd builds
 # (e.g. Docker's containerd.io package) don't always format the TOML
 # key identically across versions — see
-# README-containerd-systemdcgroup-fix.md.
+# docs/challenges/005-containerd-systemdcgroup.md.
 sed -i -E \
     's/(SystemdCgroup[[:space:]]*=[[:space:]]*)false/\1true/' \
     "$${CONTAINERD_CONFIG}"
@@ -657,7 +657,9 @@ kubeadm init phase preflight --config "$${KUBEADM_CONFIG}"
 
 log "Initializing Kubernetes control plane"
 
-kubeadm init --config "$${KUBEADM_CONFIG}" --upload-certs
+# Output is written to LOG_FILE: keep the join token and certificate key out of it.
+kubeadm init --config "$${KUBEADM_CONFIG}" --upload-certs \
+    --skip-token-print --skip-certificate-key-print
 
 # -------------------------------------------------------------------
 # Configure kubectl for root
@@ -795,11 +797,13 @@ retry "publishing worker join command to SSM" \
 
 log "Verifying SSM parameter"
 
+# Print only the version: the value contains a live join token.
 retry "verifying SSM parameter" \
     aws ssm get-parameter \
         --region "$${AWS_REGION}" \
         --name "$${SSM_PATH}" \
         --with-decryption \
+        --query 'Parameter.Version' \
         --output text
 
 # -------------------------------------------------------------------

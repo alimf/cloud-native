@@ -54,19 +54,19 @@ The control plane is a single node by design until the full platform cycle works
 
 | Path | Contents |
 |---|---|
-| [`k8s-infra/terraform/modules/`](k8s-infra/terraform/modules) | Reusable modules: `tfstate`, `github-oidc`, `ecr`, `network`, `kubernetes` |
-| [`k8s-infra/terraform/environments/`](k8s-infra/terraform/environments) | Root stacks: `prod/aws/{bootstrap,network,k8s}`; `dev/` is scratch |
-| [`k8s-infra/docs/`](k8s-infra/docs) | Runbooks and the engineering challenge log |
+| [`terraform/modules/`](terraform/modules) | Reusable AWS modules: `tfstate`, `github-oidc`, `ecr`, `network`, `kubernetes` |
+| [`terraform/environments/`](terraform/environments) | Root stacks: `prod/aws/{bootstrap,network,k8s}`; `dev/` is scratch |
 | [`gitops/`](gitops) | ArgoCD app-of-apps: Applications, AppProjects, Helm values, manifests |
 | [`scripts/`](scripts) | `kubeconfig.sh` (cluster access), `gitops_render.py` (policy checks and chart rendering) |
+| [`docs/`](docs) | Runbooks and the engineering challenge log |
 | [`.github/`](.github) | CI workflows, Dependabot, CODEOWNERS |
 
 ## Deploy
 
-**You need** Terraform, AWS CLI v2 and AWS credentials for the target account. These commands create billable resources.
+**You need** Terraform 1.11 or later (CI uses the version above), AWS CLI v2 and AWS credentials for the target account. These commands create billable resources.
 
 ```bash
-cd k8s-infra/terraform/environments/prod/aws
+cd terraform/environments/prod/aws
 
 # 1. State bucket, KMS, ECR and CI roles (once, starting from local state)
 terraform -chdir=bootstrap init
@@ -122,10 +122,10 @@ Actions are pinned by commit SHA. The three CI roles are separate: plan is read-
 
 ## Documentation
 
-- [Infrastructure](k8s-infra/README.md): stacks, operations and maintenance
+- [Terraform](terraform/README.md): stacks, modules, cluster lifecycle and operations
 - [GitOps](gitops/README.md): sync order, adding a component, managing secrets
-- [etcd restore runbook](k8s-infra/docs/runbooks/etcd-restore.md)
-- [Engineering challenge log](k8s-infra/docs/challenges/README.md)
+- [etcd restore runbook](docs/runbooks/etcd-restore.md)
+- [Engineering challenge log](docs/challenges/README.md): problems hit during the build and their root causes
 - [CLAUDE.md](CLAUDE.md): contributor rules, verification commands and known pitfalls, for people and coding agents
 
 ## Roadmap
